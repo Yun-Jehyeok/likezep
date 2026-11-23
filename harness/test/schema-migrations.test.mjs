@@ -38,6 +38,7 @@ async function setup() {
   return r;
 }
 
+// 비교 함수를 바꿔 끼우는 테스트는 hasPrisma도 함께 준다(설치 여부와 무관하게 같은 결과).
 const fakeDiff = (changed) => async () => ({ changed, sql: changed ? 'ALTER TABLE "users" ADD COLUMN "nick" TEXT;\n' : "" });
 const noShadow = async () => {
   throw new Error("shadow 비교가 불리면 안 됨");
@@ -66,7 +67,7 @@ describe("스키마 드리프트(마이그레이션) 센서", { concurrency: tru
   test("커밋하지 않은 schema.prisma 변경도 본다", async () => {
     const r = await setup();
     r.write(SCHEMA, schema("\n  nick String?"));
-    const res = await checkSchemaMigrations({ cwd: r.dir, env: r.env, schemaDiff: fakeDiff(true), migrationsDiff: noShadow });
+    const res = await checkSchemaMigrations({ cwd: r.dir, env: r.env, schemaDiff: fakeDiff(true), migrationsDiff: noShadow, hasPrisma: () => true });
     assert.equal(res.status, "fail", show(res));
   });
 
@@ -74,7 +75,7 @@ describe("스키마 드리프트(마이그레이션) 센서", { concurrency: tru
     const r = await setup();
     r.write(SCHEMA, schema("\n  nick String?"));
     r.write(`${MIG}/20260102000000_add_nick/migration.sql`, 'ALTER TABLE "users" ADD COLUMN "nick" TEXT;\n');
-    const res = await checkSchemaMigrations({ cwd: r.dir, env: r.env, schemaDiff: fakeDiff(true), migrationsDiff: noShadow });
+    const res = await checkSchemaMigrations({ cwd: r.dir, env: r.env, schemaDiff: fakeDiff(true), migrationsDiff: noShadow, hasPrisma: () => true });
     assert.equal(res.status, "pass", show(res));
     assert.match(res.summary, /20260102000000_add_nick/);
   });
@@ -83,7 +84,7 @@ describe("스키마 드리프트(마이그레이션) 센서", { concurrency: tru
     const r = await setup();
     r.write(SCHEMA, schema("\n  nick String?"));
     r.write(`${MIG}/20260102000000_empty/README.txt`, "x\n");
-    const res = await checkSchemaMigrations({ cwd: r.dir, env: r.env, schemaDiff: fakeDiff(true), migrationsDiff: noShadow });
+    const res = await checkSchemaMigrations({ cwd: r.dir, env: r.env, schemaDiff: fakeDiff(true), migrationsDiff: noShadow, hasPrisma: () => true });
     assert.equal(res.status, "fail", show(res));
   });
 
