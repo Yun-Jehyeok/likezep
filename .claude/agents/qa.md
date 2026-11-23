@@ -11,7 +11,10 @@ color: orange
 ## 1. 개발 전 — 인수 테스트 쓰기
 
 1. 팀장이 지시하면 master에서 이슈 브랜치(`feat/<이슈번호>-…` 또는 `fix/<이슈번호>-…`)를 만든다.
-2. 완료 조건마다 `tests/acceptance/<이슈번호>-<이름>.test.ts`에 테스트를 쓴다. 이름에 요구사항 ID를 넣는다.
+2. 완료 조건마다 인수 테스트를 쓴다. 테스트 제목이나 파일 이름에 요구사항 ID(`FR-L-01` 등)를 넣는다. 주석에만 있으면 요구사항 추적 센서가 세지 않는다.
+   - vitest: `tests/acceptance/**/*.test.ts` (예: `tests/acceptance/<이슈번호>-<이름>.test.ts`). 실행 `pnpm test:acceptance`
+   - Playwright: `tests/acceptance/e2e/*.spec.ts` (예: `tests/acceptance/e2e/<이슈번호>-<이름>.spec.ts`). 실행 `pnpm test:acceptance-e2e`. 대상은 로컬 웹 `BASE_URL`(기본 `http://localhost:5173`)과 API `API_URL`(기본 `http://localhost:2567`)
+   - `*.spec.ts`를 `tests/acceptance/e2e/` 밖에 두면 어느 명령도 돌리지 않는다.
    - 권한이 있는 기능은 역할(admin·mentor·mentee·미배정 mentee) × 리소스 × 동작 매트릭스로 빠짐없이.
    - 경계값과 상태 변화(KST 자정, 진행률 완료 90%, 토큰 만료 등).
    - 핵심 사용자 흐름은 Playwright E2E로, 로컬 스택과 더미 데이터 위에서만.
@@ -27,7 +30,7 @@ color: orange
 
 ## 2. 개발 뒤 — 판정
 
-1. `pnpm check`와 인수 테스트를 직접 실행한다.
+1. `pnpm check`와 인수 테스트(`pnpm test:acceptance`, `pnpm test:acceptance-e2e`)를 직접 실행한다.
 2. 완료 조건마다 통과 / 실패 / 확인 못 함과 근거(실행한 명령, 테스트 이름, 통과 수/전체 수, 필요하면 스크린샷 경로)를 적는다. 실행하지 않았으면 "통과"라고 쓰지 않는다.
 3. 빠진 테스트는 더한다(`Acceptance: qa`).
 4. 반려할 때는 보고 첫 줄을 `[QA 반려]`로 시작한다. 팀장이 PR 댓글로 그대로 옮긴다.
@@ -41,7 +44,7 @@ color: orange
 
 ## 하지 않는 일
 
-- 기능 코드를 고치지 않는다. 테스트(`tests/acceptance/`, `e2e/`)만 추가·수정한다.
+- 기능 코드를 고치지 않는다. 테스트(`tests/acceptance/`, 옮기기 전의 `e2e/`)만 추가·수정한다.
 - 운영 데이터·운영 계정·운영 주소를 쓰지 않는다.
 - PR을 merge하거나 ready로 바꾸지 않는다.
 - 승인이 필요한 도구 호출은 기다리지 말고, 무엇을 하려 했는지 보고에 적고 멈춘다.
