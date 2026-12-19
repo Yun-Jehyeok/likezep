@@ -118,6 +118,17 @@ export async function joinRoom(
   return room;
 }
 
+/**
+ * 서버에서 무언가(상태 patch·룸 메시지)를 받을 때마다 cb를 부른다. 연결 끊김 기록의 "마지막 서버 메시지 시각"용(#56).
+ * room.onMessage("*")는 핸들러가 없는 타입만 받으므로 WebSocket의 message 이벤트에 리스너를 하나 더 단다
+ * (기존 처리에는 손대지 않는다). WebSocket을 못 찾으면 상태 patch(onStateChange)만 본다.
+ */
+export function onServerFrame(room: Room, cb: () => void): void {
+  const ws = (room.connection?.transport as { ws?: WebSocket } | undefined)?.ws;
+  if (ws && typeof ws.addEventListener === "function") ws.addEventListener("message", () => cb());
+  else room.onStateChange(() => cb());
+}
+
 /** @deprecated PoC 전용. MVP는 joinRoom 사용. */
 export async function joinPocRoom(playerName: string, callbacks: RoomCallbacks): Promise<Room> {
   const client = new Client(WS_URL);

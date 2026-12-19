@@ -13,7 +13,7 @@ import { git, repoRoot, historyBase, showFile, short } from "../lib/git.mjs";
 import { pass, fail, skip } from "../lib/result.mjs";
 
 /** 추적 대상 요구사항 문서. 메인 요구사항 문서에 ID가 붙으면 여기에 더한다. */
-export const REQUIREMENT_DOCS = ["docs/learn/requirements.md"];
+export const REQUIREMENT_DOCS = ["docs/learn/requirements.md", "docs/requirements.md"];
 export const BASELINE_FILE = "harness/req-trace-baseline.txt";
 /** 테스트를 찾는 곳. 하네스 자체 테스트(harness/)는 넣지 않는다. */
 export const TEST_ROOTS = ["tests", "apps", "packages"];
