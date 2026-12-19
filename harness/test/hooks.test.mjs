@@ -5,6 +5,9 @@
 //   - 연결된 훅(SPAWN_HOOKS)의 케이스: 실제 스크립트를 띄워서도(node 기동이 느려 프로세스 안 실행과 나눔)
 import { describe, test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { cleanupAll } from "./helpers.mjs";
 import { CASES, spawnCase, makeFixture, runHook, runHookInProcess, verdict, hookInput } from "./hook-cases.mjs";
 
@@ -50,6 +53,39 @@ describe("하네스 훅 스크립트(실제 프로세스, exit code)", { concurr
     test(`스크립트 ${title(c)}`, async (t) => {
       if (skipIfMissing(c, t)) return;
       check(c, await runHook(c, fx));
+    });
+  }
+});
+
+// 연결 확인: settings.json·에이전트 frontmatter가 이 스크립트들을 부르는지(HN-06 PowerShell 포함, HN-09)
+describe("하네스 훅 연결", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const scriptOf = (cmd) => cmd.match(/\.claude\/hooks\/([\w-]+\.mjs)/)?.[1];
+
+  test("HN-06 settings.json: Bash|PowerShell·편집 도구·WebFetch/MCP에 훅이 걸려 있고 스크립트가 있다", () => {
+    const settings = JSON.parse(fs.readFileSync(path.join(root, ".claude", "settings.json"), "utf8"));
+    const pre = settings.hooks.PreToolUse;
+    const find = (tool) => pre.filter((h) => new RegExp(`^(?:${h.matcher})$`).test(tool)).flatMap((h) => h.hooks.map((x) => scriptOf(x.command)));
+    assert.deepEqual(find("Bash"), ["pre-bash.mjs"]);
+    assert.deepEqual(find("PowerShell"), ["pre-bash.mjs"]);
+    for (const t of ["Edit", "Write", "MultiEdit", "NotebookEdit"]) assert.deepEqual(find(t), ["pre-edit.mjs"], t);
+    assert.deepEqual(find("WebFetch"), ["pre-web.mjs"]);
+    assert.deepEqual(find("mcp__playwright__browser_navigate"), ["pre-web.mjs"]);
+    for (const h of pre.flatMap((x) => x.hooks)) {
+      assert.match(h.command, /"\$\{CLAUDE_PROJECT_DIR\}\//, "작업 디렉터리가 바뀌어도 찾도록 CLAUDE_PROJECT_DIR 기준 경로");
+      assert.ok(fs.existsSync(path.join(root, ".claude", "hooks", scriptOf(h.command))), h.command);
+    }
+  });
+
+  for (const role of ["developer", "qa", "planner"]) {
+    test(`HN-09 에이전트 ${role}: frontmatter hooks가 role-guard.mjs ${role}를 편집 도구와 Bash|PowerShell에 건다`, () => {
+      const text = fs.readFileSync(path.join(root, ".claude", "agents", `${role}.md`), "utf8");
+      const fm = text.split(/^---\s*$/m)[1];
+      assert.match(fm, /^hooks:\s*$/m);
+      const matcher = fm.match(/matcher:\s*"([^"]+)"/)?.[1];
+      assert.ok(matcher, "matcher 없음");
+      for (const t of ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell"]) assert.ok(new RegExp(`^(?:${matcher})$`).test(t), t);
+      assert.match(fm, new RegExp(`command: node "\\$\\{CLAUDE_PROJECT_DIR\\}/\\.claude/hooks/role-guard\\.mjs" ${role}\\s*$`, "m"));
     });
   }
 });

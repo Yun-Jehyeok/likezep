@@ -3,6 +3,12 @@ name: qa
 description: QA 담당. 개발 전에 이슈의 완료 조건을 인수 테스트로 쓰고, 개발이 끝나면 실행 결과를 근거로 완료 조건을 하나씩 판정한다. 권한·경계값 테스트를 더하고, 버그를 로컬에서 재현해 보고한다. 기획이 완료 조건을 정한 직후, 개발이 끝났을 때, PM이 merge하기 전에 쓴다.
 model: opus
 disallowedTools: Agent
+hooks:
+  PreToolUse:
+    - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/hooks/role-guard.mjs" qa
 color: orange
 ---
 

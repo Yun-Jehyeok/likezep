@@ -19,7 +19,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".
 const HOOKS = path.join(ROOT, ".claude", "hooks");
 const SCRIPTS = { shell: "pre-bash.mjs", edit: "pre-edit.mjs", web: "pre-web.mjs", role: "role-guard.mjs" };
 /** 실제 스크립트로도 돌리는 훅(settings.json·에이전트 frontmatter에 연결된 것) */
-export const SPAWN_HOOKS = new Set(["web", "role"]);
+export const SPAWN_HOOKS = new Set(["shell", "edit", "web", "role"]);
 export const spawnCase = (c) => SPAWN_HOOKS.has(c.hook) && (c.hook === "web" || c.hook === "role" || c.spawn === true);
 const hooksLib = import(pathToFileURL(path.join(HOOKS, "lib", "hooks.mjs")).href);
 const MIG = "apps/server/prisma/migrations";

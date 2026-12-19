@@ -1,31 +1,11 @@
-import { execSync } from "node:child_process";
+// PreToolUse(Bash|PowerShell) — 모든 세션(메인·서브에이전트). #57 HN-06·07·08·10.
+// - 강제 push·master push, .env*·기존 마이그레이션·.git 쓰기, 운영 영향 명령(ssh·aws 쓰기·gh workflow run·gh pr merge·
+//   운영 DB·운영 API 쓰기), git 설정 우회, qa가 아닌 역할의 Acceptance: → exit 2(이유·대신 할 일)
+// - 운영 대상 읽기(perf:learn·운영 주소 요청·운영 BASE_URL) → 메인 세션은 ask, 서브에이전트는 exit 2
+// - CLAUDE.md git add, git add -f/./-A 금지
+// - git commit 전 pnpm check(실패하면 exit 2)
+// 판정은 lib/hooks.mjs shellHook, 규칙은 lib/rules.mjs, 명령 분석은 lib/analyze.mjs.
+import { runHookMain } from "./lib/io.mjs";
+import { shellHook } from "./lib/hooks.mjs";
 
-async function main() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  const input = JSON.parse(Buffer.concat(chunks).toString("utf-8"));
-
-  const command = input?.tool_input?.command ?? "";
-
-  // CLAUDE.md git staging 차단
-  if (/git\s+add/.test(command) && /CLAUDE\.md/.test(command)) {
-    console.error("\n🚫 CLAUDE.md는 gitignore 대상입니다. git add에서 제외하세요.\n");
-    process.exit(1);
-  }
-
-  // git commit 전 pnpm check 강제
-  if (/git\s+commit/.test(command)) {
-    console.log("\n🔍 git commit 감지 — pnpm check 실행 중...\n");
-    try {
-      execSync("pnpm check", { stdio: "inherit", cwd: process.cwd() });
-      console.log("\n✅ pnpm check 통과\n");
-    } catch {
-      console.error("\n🚫 pnpm check 실패 — 오류를 수정한 뒤 다시 커밋하세요.\n");
-      process.exit(1);
-    }
-  }
-
-  process.exit(0);
-}
-
-main().catch(() => process.exit(1));
+await runHookMain("pre-bash", (input) => shellHook(input));

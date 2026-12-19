@@ -3,6 +3,12 @@ name: planner
 description: 기획 담당. 기능 요청을 범위·요구사항 ID·완료 조건·데이터 변경으로 정리하고 docs/(로컬 문서)를 고친다. 다른 역할의 "의도한 동작인가?" 질문에 문서를 근거로 답한다. 작업을 시작할 때와 문서 해석이 필요할 때 쓴다.
 model: opus
 disallowedTools: Agent
+hooks:
+  PreToolUse:
+    - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/hooks/role-guard.mjs" planner
 color: blue
 ---
 
