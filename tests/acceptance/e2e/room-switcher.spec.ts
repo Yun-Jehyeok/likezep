@@ -7,8 +7,7 @@
  * - URL이 /room/<회의실 ID>로 변경
  * - 새 룸 캔버스 렌더링 완료
  */
-import { test, expect } from "@playwright/test";
-import { testLogin, injectAuth, BASE_URL, ROOMS } from "./fixtures";
+import { test, expect, testLogin, injectAuth, waitForOccupants, BASE_URL, ROOMS } from "./fixtures";
 
 test.describe("방 스위처", () => {
   test("광장 → 회의실 전환 (새로고침 없음)", async ({ page }) => {
@@ -26,16 +25,12 @@ test.describe("방 스위처", () => {
 
     // Colyseus가 실제로 연결됐는지 확인 — onPlayerJoin 콜백 후 "N명 접속 중" 표시됨
     // canvas가 visible 해도 Colyseus 연결 전엔 오류 화면으로 전환될 수 있으므로 이 대기가 필수
-    await page.waitForFunction(
-      () => {
-        const spans = [...document.querySelectorAll("span")];
-        return spans.some((s) => {
-          const m = (s.textContent ?? "").match(/(\d+)명 접속 중/);
-          return m !== null && parseInt(m[1]) > 0;
-        });
-      },
-      { timeout: 30_000 }
-    );
+    await waitForOccupants(page, 1);
+
+    // 새로고침 여부 표식: 전체 페이지가 다시 로드되면 window 값이 사라진다
+    await page.evaluate(() => {
+      (window as unknown as { __e2eNoReload?: boolean }).__e2eNoReload = true;
+    });
 
     // "방 전환" 버튼 클릭
     const switcherBtn = page.locator("button").filter({ hasText: "방 전환" });
@@ -43,30 +38,21 @@ test.describe("방 스위처", () => {
     await switcherBtn.click({ force: true });
 
     // 드롭다운 열림 확인 (open=true 시 w-52 드롭다운 div 렌더링)
-    await page.waitForFunction(
-      () => document.querySelector("div.w-52") !== null,
-      { timeout: 10_000 }
-    );
+    await page.waitForFunction(() => document.querySelector("div.w-52") !== null, { timeout: 10_000 });
 
     // 회의실 선택
     await page.locator("button").filter({ hasText: "회의실" }).click({ timeout: 10_000 });
 
     // URL 변경 확인 (새로고침 없음)
-    await expect(page).toHaveURL(`${BASE_URL}/room/${ROOMS.meeting}`, {
-      timeout: 10_000,
-    });
+    await expect(page).toHaveURL(`${BASE_URL}/room/${ROOMS.meeting}`, { timeout: 10_000 });
 
     // 회의실 캔버스 렌더링 확인
     await page.locator("canvas").waitFor({ state: "visible", timeout: 20_000 });
-    await page.waitForFunction(
-      () => {
-        const spans = [...document.querySelectorAll("span")];
-        return spans.some((s) => {
-          const m = (s.textContent ?? "").match(/(\d+)명 접속 중/);
-          return m !== null && parseInt(m[1]) > 0;
-        });
-      },
-      { timeout: 30_000 }
-    );
+    await waitForOccupants(page, 1);
+
+    // 전환 뒤에도 같은 문서(새로고침 없음)
+    expect(
+      await page.evaluate(() => (window as unknown as { __e2eNoReload?: boolean }).__e2eNoReload === true),
+    ).toBe(true);
   });
 });
