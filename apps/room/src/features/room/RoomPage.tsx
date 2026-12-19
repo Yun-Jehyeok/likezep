@@ -39,6 +39,8 @@ import { playChatNotification } from "./chatNotificationSound.js";
 import { StudyTimerPanel, type PlayerTimer } from "./StudyTimerPanel.js";
 import { StudyStatsModal } from "./StudyStatsModal.js";
 import { createApiClient, useAuthStore } from "@mentoring/ui";
+import { notifyRoomScreenOpen, watchRoomConnection } from "../../core/monitoring/wsDisconnect.js";
+import type { RoomConnectionWatch } from "../../core/monitoring/disconnectMonitor.js";
 
 const api = createApiClient(import.meta.env.VITE_API_URL);
 
@@ -114,6 +116,8 @@ export function RoomPage() {
 
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const roomRef = useRef<Room | null>(null);
+    /** 연결 끊김 기록(#56). 스스로 나가기 전에 markSelfLeave()를 불러 기록·배너에서 뺀다 */
+    const connWatchRef = useRef<RoomConnectionWatch | null>(null);
     const gameRef = useRef<GameApp | null>(null);
     const localStreamRef = useRef<MediaStream | null>(null);
     const roomSendRef = useRef<(type: string, payload: unknown) => void>(() => {});
@@ -203,6 +207,11 @@ export function RoomPage() {
         enumerate();
         navigator.mediaDevices?.addEventListener("devicechange", enumerate);
         return () => navigator.mediaDevices?.removeEventListener("devicechange", enumerate);
+    }, []);
+
+    // 룸 화면을 열 때 이전에 보내지 못한 연결 끊김 기록을 보낸다(#56 FR-R-04)
+    useEffect(() => {
+        notifyRoomScreenOpen();
     }, []);
 
     useEffect(() => {
@@ -344,9 +353,13 @@ export function RoomPage() {
                 roomSendRef.current = (type, payload) => {
                     if (room.connection.isOpen) room.send(type, payload);
                 };
-                // WebSocket이 예기치 않게 닫히면 "연결 끊김" 배너를 표시한다.
-                room.onLeave(() => {
-                    if (!cancelled) setWsDisconnected(true);
+                // WebSocket이 예기치 않게 닫히면 "연결 끊김" 배너를 표시하고 끊김 기록을 남긴다(#56).
+                // 스스로 나갈 때(나가기 버튼·방 전환·언마운트)는 leave() 전에 markSelfLeave()로 빠진다.
+                const conn = watchRoomConnection(room, { roomId, userId: user.id, joinedAt: Date.now() });
+                connWatchRef.current = conn;
+                room.onLeave((code, reason) => {
+                    const unexpected = conn ? conn.handleLeave(code, reason) : true;
+                    if (!cancelled && unexpected) setWsDisconnected(true);
                 });
                 setColyseusRoom(room);
                 setMySessionId(room.sessionId);
@@ -398,6 +411,8 @@ export function RoomPage() {
             localStreamRef.current = null;
             gameRef.current?.destroy();
             gameRef.current = null;
+            connWatchRef.current?.markSelfLeave();
+            connWatchRef.current = null;
             try {
                 roomRef.current?.leave();
             } catch {
@@ -408,6 +423,9 @@ export function RoomPage() {
     }, [roomId, token, user]);
 
     function handleLeave() {
+        // leave() 응답(4000)이 언마운트보다 먼저 올 수 있어 나가기 전에 표시한다(#56 FR-R-02)
+        connWatchRef.current?.markSelfLeave();
+        connWatchRef.current = null;
         roomSendRef.current("timer-pause", {});
         setColyseusRoom(null);
         cleanupAllPeers();
