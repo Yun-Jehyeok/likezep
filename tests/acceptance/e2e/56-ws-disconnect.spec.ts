@@ -466,6 +466,38 @@ test.describe("#56 보관과 재전송 (FR-R-04)", () => {
     await waitForRecords(page, 0);
   });
 
+  test("FR-R-04 바로 전송이 500으로 실패한 뒤 같은 페이지에서 다시 못 보내도 기록은 남고 다음 룸 화면에서 같은 event_id로 보낸다", async ({ page, context }) => {
+    // 같은 페이지 재전송은 Sentry 기본 Dedupe(직전 이벤트와 message·fingerprint가 같으면 버림)에 막힐 수 있다.
+    // 그래도 기록은 2xx 확인 전까지 지워지지 않고, 다음 룸 화면에서 보내져야 한다.
+    const inbox = await SentryInbox.install(context, "fail500");
+    await enterRoom(page, "dedupe");
+    await waitForSentryClient(page);
+    await forceCloseRoomSocket(page, 4999);
+    await expectBanner(page);
+    const [first] = await inbox.waitForDisconnectEvents(1);
+    const [r] = await waitForRecords(page, 1);
+    expect(first.event_id).toBe(r.id);
+
+    inbox.mode = "ok";
+    await dispatchOnline(page);
+    await page.waitForTimeout(3000);
+    const sentSamePage = inbox.eventsWithId(r.id).length > 1;
+    if (!sentSamePage) {
+      expect(await readRecords(page), "같은 페이지에서 못 보냈으면 기록이 남는다").toHaveLength(1);
+      const mark = inbox.envelopes.length;
+      await page.getByRole("button", { name: "새로고침" }).click();
+      await waitForOccupants(page, 1);
+      await expect
+        .poll(() => inbox.envelopes.slice(mark).flatMap((e) => e.events).filter((e) => e.event_id === r.id).length, {
+          message: "다음 룸 화면에서 전송",
+          timeout: 40_000,
+        })
+        .toBeGreaterThanOrEqual(1);
+    }
+    await waitForRecords(page, 0);
+    for (const ev of inbox.eventsWithId(r.id)) expect(ev.event_id).toBe(r.id);
+  });
+
   test("FR-R-04 로비만 열면 보내지 않고, 룸 화면을 열면 보낸다", async ({ page, context }) => {
     test.setTimeout(120_000);
     const inbox = await SentryInbox.install(context, "ok");
@@ -674,6 +706,11 @@ test.describe("#56 개인정보 (FR-R-06)", () => {
     await expect.poll(() => inbox.allEvents().filter((e) => eventMessage(e) === probe).length).toBe(1);
     const probeEv = inbox.allEvents().find((e) => eventMessage(e) === probe)!;
     expect(probeEv.user?.id, "다른 이벤트에 user.id가 붙지 않는다(setUser 없음)").toBeUndefined();
+
+    // 끊김 이벤트에서만 breadcrumb을 뺀다 — 다른 이벤트의 breadcrumb은 그대로(계측이 전역 처리를 바꾸지 않는다)
+    const crumbs = (e: SentryEvent) => (Array.isArray(e.breadcrumbs) ? e.breadcrumbs.length : 0);
+    expect(crumbs(ev), "끊김 이벤트에는 breadcrumb이 없다").toBe(0);
+    expect(crumbs(probeEv), "다른 이벤트의 breadcrumb은 그대로 남는다").toBeGreaterThan(0);
     await inbox.releaseHeld(200);
   });
 });
