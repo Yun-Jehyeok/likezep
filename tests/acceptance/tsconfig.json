@@ -1,0 +1,13 @@
+{
+    // 인수 테스트 전용. vitest(vite esbuild)는 테스트 파일에서 가장 가까운 tsconfig.json을 읽는데,
+    // 저장소 루트 tsconfig.json이 없는 apps/client를 references로 가리켜 파싱이 실패한다(2026-12-19 #56).
+    // 여기서 찾기를 멈추게 한다. 타입 검사용이 아니다(pnpm check 대상 아님).
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "noEmit": true,
+        "declaration": false,
+        "declarationMap": false,
+        "types": ["node"]
+    },
+    "include": ["**/*.ts"]
+}
