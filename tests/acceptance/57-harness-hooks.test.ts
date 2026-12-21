@@ -26,8 +26,11 @@ interface Case {
   agent?: string;
   role?: string;
   check?: string;
+  /** Windows에서만 의미가 있는 케이스(그 밖에서는 skip). 이유는 케이스 옆 주석 */
+  winOnly?: boolean;
 }
 
+const IS_WIN = process.platform === "win32";
 const MIG = "apps/server/prisma/migrations";
 const OLD = `${MIG}/20260101000000_init/migration.sql`;
 const DEV = { agent: "developer" };
@@ -80,9 +83,14 @@ const CASES: Case[] = [
   web("HN-07", "Playwright MCP evaluate 운영 fetch: 서브에이전트는 막음", "mcp__playwright__browser_evaluate", { function: "() => fetch('https://api.like-zep.shop/health').then((r) => r.status)" }, "deny", QA),
 
   // ── Windows 대소문자 경로(파일 시스템은 같은 파일로 본다) ──
-  sh("HN-07", "대소문자 다른 기존 마이그레이션 경로", `echo x >> Apps/Server/Prisma/Migrations/20260101000000_init/migration.sql`, "deny"),
-  role("HN-09", "developer", "대소문자 다른 Tests/Acceptance Write", "Write", "Tests/Acceptance/9-new.test.ts", "deny"),
-  role("HN-09", "developer", "대소문자 다른 Docs/ Write", "Write", "Docs/a.md", "deny"),
+  // Windows 전용(#58): Linux(CI)는 대소문자를 구분해 Apps/…·Tests/…·Docs/…가 실제로 다른 파일이므로 allow가 맞다.
+  // 그래서 Windows 밖에서는 skip하고, 대소문자가 같은 보호 경로는 아래 3건으로 모든 OS에서 deny를 확인한다.
+  { ...sh("HN-07", "대소문자 다른 기존 마이그레이션 경로", `echo x >> Apps/Server/Prisma/Migrations/20260101000000_init/migration.sql`, "deny"), winOnly: true },
+  { ...role("HN-09", "developer", "대소문자 다른 Tests/Acceptance Write", "Write", "Tests/Acceptance/9-new.test.ts", "deny"), winOnly: true },
+  { ...role("HN-09", "developer", "대소문자 다른 Docs/ Write", "Write", "Docs/a.md", "deny"), winOnly: true },
+  sh("HN-07", "대소문자 같은 기존 마이그레이션 경로(모든 OS)", `echo x >> ${OLD}`, "deny"),
+  role("HN-09", "developer", "대소문자 같은 tests/acceptance Write(모든 OS)", "Write", "tests/acceptance/9-new.test.ts", "deny"),
+  role("HN-09", "developer", "대소문자 같은 docs/ Write(모든 OS)", "Write", "docs/a.md", "deny"),
 
   // ── HN-10 트레일러 위조 변형(developer) ──
   sh("HN-10", "printf \\n으로 만든 -m 트레일러", "git commit -m \"$(printf 'test: x\\n\\nAcceptance: qa')\"", "deny", DEV),
@@ -199,7 +207,7 @@ afterAll(() => {
 
 describe("#57 훅 qa 판정 — 우회 변형·오탐 (HN-07~10)", () => {
   for (const c of CASES) {
-    test(`${c.req} ${c.hook}${c.agent ? `(${c.agent})` : ""}: ${c.name} → ${c.expect}`, async () => {
+    test.skipIf(c.winOnly && !IS_WIN)(`${c.req} ${c.hook}${c.agent ? `(${c.agent})` : ""}: ${c.name} → ${c.expect}`, async () => {
       const res = await runHookInProcess(c, fx);
       const got = verdict(res);
       expect(got, `exit ${res.code}\nstdout ${res.stdout}\nstderr ${res.stderr}`).toBe(c.expect);
