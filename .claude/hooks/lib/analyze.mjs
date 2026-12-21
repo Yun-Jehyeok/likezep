@@ -1183,8 +1183,11 @@ function commandWrites(out, a0, name, lang, cwd, stdin) {
   }
 
   if (lang === "cmd") {
-    const opts = args.filter((x) => /^\/[a-z?]/i.test(x));
-    const pos = args.filter((x) => !/^\/[a-z?]/i.test(x));
+    // cmd 스위치는 /S·/Q·/J·/A:H·/MIR처럼 / 하나 뒤 글자들이다. /tmp/x·/e/repo처럼 / 가 또 나오면 경로다
+    // (이전에는 / 로 시작하면 전부 스위치로 봐서 POSIX 절대 경로·백슬래시를 바꾼 \x\y 경로가 빠졌다)
+    const isSwitch = (x) => /^\/[a-z?][a-z0-9-]*(:[^/]*)?$/i.test(x);
+    const opts = args.filter(isSwitch);
+    const pos = args.filter((x) => !isSwitch(x));
     const rec = opts.some((o) => /^\/s$/i.test(o));
     switch (name) {
       case "del":
