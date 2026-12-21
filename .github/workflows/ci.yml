@@ -19,8 +19,9 @@ jobs:
     timeout-minutes: 30
     services:
       # 스키마 드리프트 센서의 shadow DB 전용(CI 안에서만 쓰고 버린다). Prisma가 비우고 다시 쓴다.
+      # 운영·로컬과 같은 메이저(18). 고정 태그 — 올릴 때 태그를 직접 바꾼다.
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18.6-alpine
         env:
           POSTGRES_USER: harness
           POSTGRES_PASSWORD: harness
@@ -111,6 +112,12 @@ jobs:
       NODE_ENV: development
       JWT_SECRET: ci-e2e-only-not-a-secret
       E2E_ENABLED: "true"
+      # 서버가 AWS(S3 영상 버킷·EC2 메타데이터)로 나가지 않게: 없는 버킷 이름, 메타데이터 조회 끔,
+      # 가짜 자격 증명(비밀값 아님 — 어떤 AWS 계정에도 없는 값. 자격 증명 탐색이 외부로 나가는 것을 막는 용도)
+      S3_VIDEOS_BUCKET: ci-e2e-no-bucket
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_ACCESS_KEY_ID: ci-e2e-fake-access-key-id
+      AWS_SECRET_ACCESS_KEY: ci-e2e-fake-secret-access-key
       # 클라이언트(Vite는 VITE_* 프로세스 환경변수를 읽는다)
       VITE_API_URL: http://localhost:2567
       VITE_GOOGLE_CLIENT_ID: ci-e2e.apps.googleusercontent.com
