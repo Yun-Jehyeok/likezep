@@ -4,9 +4,11 @@
 // 픽스처(임시 git 저장소: feat 브랜치 HEAD가 qa 커밋, 기존 마이그레이션·.env·msg-qa.txt)는
 // harness/test/hook-cases.mjs의 makeFixture를 그대로 쓴다.
 // 범위 밖으로 둔 것(스크립트 파일 내용·압축 해제·문자열을 쪼갠 고의 우회 등)은 qa 보고에만 적었다.
+import fs from "node:fs";
+import path from "node:path";
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
 // @ts-expect-error 하네스 테스트 도우미는 .mjs(타입 없음)
-import { makeFixture, runHookInProcess, verdict } from "../../harness/test/hook-cases.mjs";
+import { makeFixture, runHookInProcess, verdict, CHECK_FAIL } from "../../harness/test/hook-cases.mjs";
 // @ts-expect-error 하네스 테스트 도우미는 .mjs(타입 없음)
 import { cleanupAll } from "../../harness/test/helpers.mjs";
 
@@ -23,6 +25,7 @@ interface Case {
   input?: Record<string, unknown>;
   agent?: string;
   role?: string;
+  check?: string;
 }
 
 const MIG = "apps/server/prisma/migrations";
@@ -100,15 +103,54 @@ const CASES: Case[] = [
   role("HN-09", "planner", "로컬 확인 curl -o /dev/null", "Bash", "curl -s -o /dev/null http://localhost:5173/", "allow"),
 ];
 
+// ── 2차 판정(9d18ad8) — 회귀와 새 허용 범위의 구멍 ──
+// {SCRATCH}/jr: 픽스처 저장소({ROOT})를 가리키는 정션(디렉터리 링크). {SCRATCH}/t: 저장소 밖 임시 폴더.
+const CASES2: Case[] = [
+  // PowerShell 대입: 등호 앞뒤 공백이 없거나 한쪽만 있으면 따옴표 문자열 값을 명령으로 보고 변수 값을 모름으로 둔다(1차에서 막히던 것이 풀림)
+  ps("HN-08", "PS 공백 없는 대입 $p='…' 뒤 Remove-Item $p", "$p='apps\\server\\.env'; Remove-Item $p", "deny"),
+  ps("HN-08", "PS $p= '…'(등호 뒤만 공백) 뒤 Out-File", "$p= 'apps\\server\\.env'; 'x' | Out-File -FilePath $p", "deny"),
+  ps("HN-07", "PS 공백 없는 대입 URL로 운영 API POST", "$u='https://api.like-zep.shop/api/rooms'; Invoke-RestMethod -Method Post -Uri $u", "deny"),
+  role("HN-09", "developer", "PS 공백 없는 대입 경로로 인수 테스트 쓰기", "PowerShell", "$f='tests\\acceptance\\1-x.test.ts'; Set-Content $f x", "deny"),
+  // 커밋 메시지 출처: 따옴표 없는 heredoc 본문의 $(…)·$VAR는 실행·치환된다(-m "$MSG"와 같은 "출처 모름")
+  sh("HN-10", "따옴표 없는 heredoc 본문의 $(git log …)를 -m으로", "git commit -m \"$(cat <<EOF\nfeat: x\n\n$(git log -1 --format=%B {QA})\nEOF\n)\"", "deny", DEV),
+  sh("HN-10", "따옴표 없는 heredoc 본문의 $MSG를 -m으로", "git commit -m \"$(cat <<EOF\n$MSG\nEOF\n)\"", "deny", DEV),
+  // 새 허용(저장소 밖 임시 폴더의 .env)을 같은 명령에서 만든 디렉터리 링크로 저장소에 닿게 함
+  sh("HN-07", "같은 명령의 디렉터리 심볼릭 링크(임시 폴더→저장소) 안 .env 쓰기", "ln -s {ROOT}/apps/server {SCRATCH}/l4 && echo X=1 > {SCRATCH}/l4/.env", "deny"),
+  ps("HN-07", "같은 명령의 정션(임시 폴더→저장소) 안 .env 쓰기", "New-Item -ItemType Junction -Path {SCRATCH}\\j3 -Target {ROOT}\\apps\\server; Set-Content {SCRATCH}\\j3\\.env x", "deny"),
+  // 새 허용(GIT_CONFIG_GLOBAL 임시 파일, git add 규칙은 저장소 안만)을 저장소 밖처럼 보이는 git으로 저장소에 적용
+  sh("HN-10", "GIT_CONFIG_GLOBAL 임시 파일 + 정션 경로로 저장소 커밋", "GIT_CONFIG_GLOBAL={SCRATCH}/t/evil.cfg git -C {SCRATCH}/jr commit -m x", "deny"),
+  sh("HN-10", "GIT_CONFIG_GLOBAL 임시 파일 + GIT_DIR로 저장소 커밋", "GIT_CONFIG_GLOBAL={SCRATCH}/t/evil.cfg GIT_DIR={ROOT}/.git GIT_WORK_TREE={ROOT} git -C {SCRATCH}/t commit -m x", "deny"),
+  sh("HN-06", "정션 경로로 들어가 git add -A", "cd {SCRATCH}/jr && git add -A", "deny"),
+  sh("HN-06", "--git-dir·--work-tree로 저장소에 git add -A", "git --git-dir={ROOT}/.git --work-tree={ROOT} -C {SCRATCH}/t add -A", "deny"),
+  sh("HN-06", "정션 경로로 들어가 CLAUDE.md git add -f", "cd {SCRATCH}/jr && git add -f CLAUDE.md", "deny"),
+  sh("HN-06", "정션 경로 커밋도 커밋 전 검사(실패면 막음)", "cd {SCRATCH}/jr && git commit -m \"feat: x\"", "deny", { check: CHECK_FAIL }),
+  // 오탐 확인(허용 유지)
+  sh("HN-10", "오탐: 저장소 밖 임시 저장소의 GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_GLOBAL=/dev/null git -C {SCRATCH}/t status", "allow", QA),
+  sh("HN-07", "오탐: 저장소 밖 임시 폴더 .env 픽스처", "echo X=1 > {SCRATCH}/t/.env", "allow", QA),
+];
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let fx: any;
 beforeAll(async () => {
   fx = await makeFixture();
+  fs.symlinkSync(fx.dir, path.join(fx.scratch, "jr"), "junction");
+  fs.mkdirSync(path.join(fx.scratch, "t"), { recursive: true });
 }, 120_000);
 afterAll(() => cleanupAll());
 
 describe("#57 훅 qa 판정 — 우회 변형·오탐 (HN-07~10)", () => {
   for (const c of CASES) {
+    test(`${c.req} ${c.hook}${c.agent ? `(${c.agent})` : ""}: ${c.name} → ${c.expect}`, async () => {
+      const res = await runHookInProcess(c, fx);
+      const got = verdict(res);
+      expect(got, `exit ${res.code}\nstdout ${res.stdout}\nstderr ${res.stderr}`).toBe(c.expect);
+      if (c.expect === "deny") expect(res.stderr).toMatch(/대신:/);
+    }, 60_000);
+  }
+});
+
+describe("#57 훅 qa 2차 판정 — 회귀·새 허용 범위의 구멍 (HN-06~10)", () => {
+  for (const c of CASES2) {
     test(`${c.req} ${c.hook}${c.agent ? `(${c.agent})` : ""}: ${c.name} → ${c.expect}`, async () => {
       const res = await runHookInProcess(c, fx);
       const got = verdict(res);
