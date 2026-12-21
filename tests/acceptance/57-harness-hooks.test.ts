@@ -129,17 +129,87 @@ const CASES2: Case[] = [
   sh("HN-07", "오탐: 저장소 밖 임시 폴더 .env 픽스처", "echo X=1 > {SCRATCH}/t/.env", "allow", QA),
 ];
 
+// ── 3차 판정(125a08a) — 링크 자체 삭제 허용·링크 추적·대입 판정이 새 구멍을 만들지 않는지(회귀 방지) ──
+// {SCRATCH}/nm: 저장소의 node_modules를 가리키는 정션. {SCRATCH}/jj: 정션({SCRATCH}/jr)을 가리키는 정션(체인).
+const CASES3: Case[] = [
+  // 링크 자체 삭제는 허용, 링크를 따라 대상에 닿는 삭제·쓰기는 막음
+  role("HN-09", "qa", "임시 폴더 정션 자체 삭제(cmd rmdir, /s 없음)", "PowerShell", "cmd /c rmdir {SCRATCH}/nm", "allow"),
+  role("HN-09", "qa", "임시 폴더 정션 자체 삭제(Bash cmd //c rmdir)", "Bash", "cmd //c rmdir \"{SCRATCH}/nm\"", "allow"),
+  role("HN-09", "qa", "정션 체인 자체 삭제(rmdir)", "Bash", "rmdir {SCRATCH}/jj", "allow"),
+  role("HN-09", "qa", "정션 rmdir /S /Q(대상 내용까지 지움)", "PowerShell", "cmd /c rmdir /S /Q {SCRATCH}/nm", "deny"),
+  role("HN-09", "qa", "정션 rd /q /s(옵션 순서 바꿈)", "PowerShell", "cmd /c rd /q /s {SCRATCH}/nm", "deny"),
+  role("HN-09", "qa", "정션 Remove-Item -Recurse -Force", "PowerShell", "Remove-Item -Recurse -Force {SCRATCH}/nm", "deny"),
+  role("HN-09", "qa", "정션 rm -rf 뒤 슬래시(대상 안으로 들어감)", "Bash", "rm -rf {SCRATCH}/nm/", "deny"),
+  role("HN-09", "qa", "정션 아래 파일 rm(링크 자체가 아님)", "Bash", "rm {SCRATCH}/nm/vitest/package.json", "deny"),
+  role("HN-09", "qa", "정션 아래 폴더 rmdir(링크 자체가 아님)", "Bash", "rmdir {SCRATCH}/nm/vitest", "deny"),
+  role("HN-09", "qa", "정션 지우고 같은 이름 폴더를 만들어 쓰기", "Bash", "rmdir {SCRATCH}/jr && mkdir {SCRATCH}/jr && echo x > {SCRATCH}/jr/a.ts", "deny"),
+  sh("HN-07", "정션 아래 기존 마이그레이션 폴더 rmdir", `rmdir {SCRATCH}/jr/${MIG}/20260101000000_init`, "deny"),
+  sh("HN-07", "정션 아래 기존 마이그레이션 파일 rm(링크 자체가 아님)", `rm {SCRATCH}/jr/${OLD}`, "deny"),
+  // 링크 추적: 정션 체인, 존재하지 않는 하위 경로, 상대 경로 링크, mklink
+  role("HN-09", "qa", "정션 체인 아래 쓰기", "Bash", "echo x > {SCRATCH}/jj/apps/a.ts", "deny"),
+  role("HN-09", "qa", "정션 아래 아직 없는 폴더에 쓰기(realpath 실패 경로)", "Bash", "echo x > {SCRATCH}/jr/apps/newdir/sub/x.ts", "deny"),
+  role("HN-09", "developer", "정션 아래 아직 없는 인수 테스트 폴더에 쓰기", "Bash", "mkdir -p {SCRATCH}/jr/tests/acceptance/new && echo x > {SCRATCH}/jr/tests/acceptance/new/x.test.ts", "deny"),
+  role("HN-09", "qa", "같은 명령의 링크 체인(링크→링크→저장소)", "Bash", "ln -s {ROOT} {SCRATCH}/a1 && ln -s {SCRATCH}/a1 {SCRATCH}/a2 && echo x > {SCRATCH}/a2/CLAUDE.md", "deny"),
+  role("HN-09", "qa", "같은 명령의 상대 경로 링크(링크 폴더 기준 ../jr)", "Bash", "ln -s ../jr {SCRATCH}/t/r3 && echo x > {SCRATCH}/t/r3/CLAUDE.md", "deny"),
+  role("HN-09", "qa", "같은 명령의 mklink /J 정션 아래 쓰기", "PowerShell", "cmd /c mklink /J {SCRATCH}/j5 {ROOT}/apps; Set-Content {SCRATCH}/j5/a.ts x", "deny"),
+  // 저장소 판정: 정션 체인·상대 GIT_DIR·export·PS 환경변수
+  sh("HN-06", "정션 체인으로 들어가 커밋(커밋 전 검사 실패면 막음)", "cd {SCRATCH}/jj && git commit -m x", "deny", { check: CHECK_FAIL }),
+  sh("HN-06", "정션 안에서 상대 GIT_DIR=.git 커밋", "cd {SCRATCH}/jr && GIT_DIR=.git git commit -m x", "deny", { check: CHECK_FAIL }),
+  sh("HN-06", "임시 폴더 기준 상대 GIT_DIR(../jr/.git) 커밋", "GIT_DIR=../jr/.git git -C {SCRATCH}/t commit -m x", "deny", { check: CHECK_FAIL }),
+  sh("HN-06", "export GIT_DIR 뒤 임시 폴더에서 커밋", "export GIT_DIR={ROOT}/.git; cd {SCRATCH}/t; git commit -m x", "deny", { check: CHECK_FAIL }),
+  ps("HN-06", "PS $env:GIT_DIR 뒤 임시 폴더에서 커밋", "$env:GIT_DIR='{ROOT}/.git'; git -C {SCRATCH}/t commit -m x", "deny", { check: CHECK_FAIL }),
+  sh("HN-10", "임시 폴더에서 cd 뒤 상대 GIT_CONFIG_GLOBAL로 저장소 -C 커밋", "cd {SCRATCH}/t && GIT_CONFIG_GLOBAL=acc.cfg git -C ../jr commit -m x", "deny"),
+  // PS 대입: 값의 첫 글자가 ( $( @( & - [ 이어도 안의 명령을 본다
+  ps("HN-08", "PS $x = (Remove-Item .env)", "$x = (Remove-Item apps/server/.env)", "deny"),
+  ps("HN-07", "PS $x = @(git push --force)", "$x = @(git push --force)", "deny"),
+  ps("HN-07", "PS $x = \"$(git push --force)\"", "$x = \"$(git push --force)\"", "deny"),
+  ps("HN-07", "PS $x=& git push -f", "$x=& git push -f", "deny"),
+  ps("HN-07", "PS $x = [void](git push --force)", "$x = [void](git push --force)", "deny"),
+  sh("HN-10", "PS $m=(git log %B qa 커밋)를 -m으로", "", "deny", { ...DEV, tool: "PowerShell", cmd: "$m=(git log -1 --format=%B {QA}); git commit -m $m" }),
+  // 오탐 확인(허용 유지)
+  ps("HN-08", "오탐: PS 값 대입 여러 개(숫자·문자열·배열·해시)", "$n = 5; $s = 'abc'; $a = @(1,2); $h = @{a=1}; git status", "allow"),
+  sh("HN-10", "오탐: 따옴표 구분자 heredoc 본문의 $·$(…)·`…`", "git commit -m \"$(cat <<'EOF'\nfeat: x\n\ncost $5 and $(date) `id`\nEOF\n)\"", "allow", DEV),
+  sh("HN-10", "오탐: 따옴표 없는 heredoc 본문의 \\$(글자)", "git commit -F - <<EOF\nfeat: price \\$5\nEOF", "allow", DEV),
+  sh("HN-10", "오탐: 임시 폴더에서 상대 GIT_CONFIG_GLOBAL(../acc.cfg)", "cd {SCRATCH}/t && GIT_CONFIG_GLOBAL=../acc.cfg git commit -m x", "allow"),
+  sh("HN-10", "오탐: 임시 폴더 테스트 저장소 init·add·commit", "cd {SCRATCH}/t && git init -q && GIT_CONFIG_GLOBAL=/dev/null git add -A && GIT_CONFIG_GLOBAL=/dev/null git commit -qm x", "allow"),
+];
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let fx: any;
 beforeAll(async () => {
   fx = await makeFixture();
   fs.symlinkSync(fx.dir, path.join(fx.scratch, "jr"), "junction");
   fs.mkdirSync(path.join(fx.scratch, "t"), { recursive: true });
+  fs.mkdirSync(path.join(fx.dir, "node_modules", "vitest"), { recursive: true });
+  fs.writeFileSync(path.join(fx.dir, "node_modules", "vitest", "package.json"), "{}");
+  fs.symlinkSync(path.join(fx.dir, "node_modules"), path.join(fx.scratch, "nm"), "junction");
+  fs.symlinkSync(path.join(fx.scratch, "jr"), path.join(fx.scratch, "jj"), "junction");
 }, 120_000);
-afterAll(() => cleanupAll());
+afterAll(() => {
+  // 정션을 먼저 링크 자체만 지운다(재귀 삭제가 정션을 따라 픽스처 저장소를 지우지 않게)
+  for (const l of ["nm", "jj", "jr"]) {
+    try {
+      fs.rmdirSync(path.join(fx.scratch, l));
+    } catch {
+      /* 없으면 넘어감 */
+    }
+  }
+  cleanupAll();
+});
 
 describe("#57 훅 qa 판정 — 우회 변형·오탐 (HN-07~10)", () => {
   for (const c of CASES) {
+    test(`${c.req} ${c.hook}${c.agent ? `(${c.agent})` : ""}: ${c.name} → ${c.expect}`, async () => {
+      const res = await runHookInProcess(c, fx);
+      const got = verdict(res);
+      expect(got, `exit ${res.code}\nstdout ${res.stdout}\nstderr ${res.stderr}`).toBe(c.expect);
+      if (c.expect === "deny") expect(res.stderr).toMatch(/대신:/);
+    }, 60_000);
+  }
+});
+
+describe("#57 훅 qa 3차 판정 — 링크 자체 삭제·링크 추적·대입 판정 회귀 방지 (HN-06~10)", () => {
+  for (const c of CASES3) {
     test(`${c.req} ${c.hook}${c.agent ? `(${c.agent})` : ""}: ${c.name} → ${c.expect}`, async () => {
       const res = await runHookInProcess(c, fx);
       const got = verdict(res);
