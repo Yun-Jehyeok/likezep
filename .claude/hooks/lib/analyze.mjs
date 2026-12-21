@@ -268,7 +268,17 @@ export function expandGlob(abs) {
 
 // ─── 명령 처리 ───────────────────────────────────────────────────────
 
-function addWrite(out, raw, cwd, via, flags = {}) {
+/**
+ * PowerShell·cmd 경로의 구분자 백슬래시를 / 로 바꾼다. 그 셸에서 백슬래시는 escape가 아니라 구분자다.
+ * Linux(CI)의 path 모듈은 백슬래시를 구분자로 보지 않아, 바꾸지 않으면 경로 전체가 파일 이름 하나가 된다.
+ * Bash 값은 그대로 둔다(Bash에서 백슬래시는 이미 escape로 풀렸고 Linux에서는 파일 이름 글자다).
+ */
+export function psPath(v, lang) {
+  return (lang === "ps" || lang === "cmd") && typeof v === "string" ? v.replace(/\\/g, "/") : v;
+}
+
+function addWrite(out, raw0, cwd, via, flags = {}) {
+  const raw = psPath(raw0, out.curLang);
   if (raw == null || raw === "") return;
   const lower = raw.toLowerCase();
   if (NULL_DEVICES.has(lower) || /^\/dev\/fd\//.test(raw)) return;
@@ -278,7 +288,7 @@ function addWrite(out, raw, cwd, via, flags = {}) {
   }
   for (const abs of expandGlob(toAbs(raw, cwd))) {
     // noFollow: 경로가 링크(정션·심볼릭 링크)면 링크 자체만 지운다(rm 링크, rmdir 정션) — 대상 쓰기가 아니다
-    out.writes.push({ abs, recursive: !!flags.recursive, ignored: flags.ignored ?? !!flags.recursive, via, noFollow: !!flags.noFollow });
+    out.writes.push({ abs, raw, recursive: !!flags.recursive, ignored: flags.ignored ?? !!flags.recursive, via, noFollow: !!flags.noFollow });
   }
 }
 
@@ -340,7 +350,7 @@ function literalOutput(pc, state, lang, depth = 0) {
     if (heredoc) return heredoc.op === "<<<" ? heredoc.target ?? "" : heredoc.body ?? "";
     const files = argv.slice(1).filter((a) => !a.startsWith("-"));
     if (!files.length) return null;
-    const texts = files.map((f) => readFileText(f, state.cwd));
+    const texts = files.map((f) => readFileText(psPath(f, lang), state.cwd));
     return texts.every((t) => t != null) ? texts.join("\n") : null;
   }
   return null;
@@ -358,6 +368,17 @@ export function fileTextIn(out, p, cwd) {
 export const fileKey = (abs) => (IS_WIN ? abs.replace(/\\/g, "/").toLowerCase() : abs);
 
 function handleParsed(out, pc, prev, lang, state, depth) {
+  // addWrite가 이 명령의 셸 문법(경로 구분자)을 알게 한다. 안쪽 스크립트를 분석하고 돌아오면 되돌린다.
+  const outerLang = out.curLang;
+  out.curLang = lang;
+  try {
+    handleParsedIn(out, pc, prev, lang, state, depth);
+  } finally {
+    out.curLang = outerLang;
+  }
+}
+
+function handleParsedIn(out, pc, prev, lang, state, depth) {
   // for NAME in WORDS / select NAME in WORDS: 반복 변수 값을 기억한다(본문의 $NAME을 값마다 따로 본다)
   if (lang === "bash" && pc.words[0] && !pc.words[0].q && ["for", "select"].includes(pc.words[0].v)) {
     const name = pc.words[1]?.v;
@@ -733,7 +754,7 @@ function handleArgv(out, argvIn, envIn, stdin, lang, state, depth, unknownIn = n
 
   const name = cmdName(a[0], lang);
   if ((name === "cd" || name === "set-location" || name === "push-location" || name === "pushd" || name === "chdir") && a.length <= 3) {
-    const target = a.slice(1).find((x) => !x.startsWith("-") || x === "-") ?? (lang === "ps" ? null : opts.home);
+    const target = psPath(a.slice(1).find((x) => !x.startsWith("-") || x === "-") ?? (lang === "ps" ? null : opts.home), lang);
     // 값을 모르는 폴더로 옮기면(cd "$U/x") 그 뒤 상대 경로 쓰기는 "대상 모름"으로 둔다
     if (target && target !== "-") state.cwd = isUnknown(target) || (cwd == null && !isAbsLike(target)) ? null : toAbs(target, cwd);
     return;
@@ -1083,7 +1104,9 @@ function psParams(args, names) {
 
 const splitList = (v) => (v == null ? [] : String(v).split(",").map((s) => s.trim()).filter(Boolean));
 
-function commandWrites(out, a, name, lang, cwd, stdin) {
+function commandWrites(out, a0, name, lang, cwd, stdin) {
+  // PowerShell·cmd 인자의 경로 구분자 정규화(링크 기록·path.join이 Linux에서도 같게)
+  const a = a0.map((x, i) => (i === 0 ? x : psPath(x, lang)));
   const args = a.slice(1);
   const via = name;
 

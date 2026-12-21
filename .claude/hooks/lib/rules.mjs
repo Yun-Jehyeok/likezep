@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { analyzeShell, splitGit, cmdName, toAbs, isUnknown, fileKey, SUB } from "./analyze.mjs";
+import { analyzeShell, splitGit, cmdName, toAbs, isUnknown, fileKey, psPath, SUB } from "./analyze.mjs";
 
 const IS_WIN = process.platform === "win32";
 const HOOK_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -198,7 +198,7 @@ function isLink(p) {
  * GIT_DIR·GIT_WORK_TREE·--git-dir·--work-tree가 저장소 안을 가리키거나 값을 모르면 저장소 안으로 본다.
  */
 export function gitTargetsRepo(c, envSets, ctx) {
-  const g = splitGit(c.argv);
+  const g = splitGit(gitArgv(c));
   const dir = g.cwd ? (c.cwd == null && !path.isAbsolute(g.cwd) && !/^[a-zA-Z]:[\\/]|^\/[a-zA-Z]\//.test(g.cwd) ? null : toAbs(g.cwd, c.cwd)) : c.cwd;
   const envOf = (name) => {
     if (c.env && Object.keys(c.env).some((x) => x.toUpperCase() === name)) return Object.entries(c.env).find(([x]) => x.toUpperCase() === name)[1];
@@ -750,7 +750,8 @@ function stdinSource(c) {
 }
 
 /** -F 등 메시지 파일의 글. 표준 입력·같은 명령에서 쓴 파일·디스크 순. 치환·장치 파일 등 내용을 모르면 unknown. */
-function messageSource(f, c, cwd, an) {
+function messageSource(f0, c, cwd, an) {
+  const f = psPath(f0, c.lang);
   if (f == null) return { text: null, label: "(없음)" };
   if (f === "-" || /^\/dev\/(stdin|fd\/0)$/i.test(f)) return stdinSource(c);
   if (isUnknown(f)) return { unknown: true, label: `${f.replace(/\u0000/g, "<(…)")}(치환)` };
@@ -765,8 +766,18 @@ function messageSource(f, c, cwd, an) {
   return { text: readText(f, cwd), label: f };
 }
 
+/**
+ * git 인자. PowerShell·cmd에서는 하위 명령 앞 전역 옵션(-C·--git-dir·--work-tree·-c)의 경로 구분자 백슬래시를 / 로 바꾼다
+ * (Linux에서도 같은 저장소 판정). 하위 명령 뒤(커밋 메시지 등)는 내용이라 그대로 둔다.
+ */
+function gitArgv(c) {
+  if (c.lang !== "ps" && c.lang !== "cmd") return c.argv;
+  const k = splitGit(c.argv).subIndex;
+  return c.argv.map((x, i) => (i > 0 && i < k ? psPath(x, c.lang) : x));
+}
+
 function gitRules(c, ctx, deny, commits, an, seq) {
-  const g = splitGit(c.argv);
+  const g = splitGit(gitArgv(c));
   const cwd = g.cwd ? toAbs(g.cwd, c.cwd) : c.cwd;
   const args = g.args;
   for (const cfg of g.configs) {
