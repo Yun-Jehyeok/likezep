@@ -237,6 +237,7 @@ function lexSh(src, lang) {
           if (inner.trim() === "pwd") s += "$PWD";
           else {
             subs.push({ text: inner, lang });
+            (w.subs ??= []).push({ text: inner, lang });
             s += SUB;
           }
           j = e + 1;
@@ -245,6 +246,7 @@ function lexSh(src, lang) {
         if (!cmd && ch === "`") {
           const e = findBacktick(src, j + 1);
           subs.push({ text: src.slice(j + 1, e), lang });
+          (w.subs ??= []).push({ text: src.slice(j + 1, e), lang });
           s += SUB;
           j = e + 1;
           continue;
@@ -274,6 +276,7 @@ function lexSh(src, lang) {
         w.sq = false;
       } else {
         subs.push({ text: src.slice(i + 2, e), lang });
+        (w.subs ??= []).push({ text: src.slice(i + 2, e), lang });
         w.v += SUB;
       }
       w.raw += src.slice(i, e + 1);
@@ -285,6 +288,7 @@ function lexSh(src, lang) {
       w.sq = false;
       const e = findBacktick(src, i + 1);
       subs.push({ text: src.slice(i + 1, e), lang });
+      (w.subs ??= []).push({ text: src.slice(i + 1, e), lang });
       w.v += SUB;
       w.raw += src.slice(i, e + 1);
       i = e + 1;
@@ -502,6 +506,7 @@ function lexPs(src) {
         if (ch === "$" && src[j + 1] === "(") {
           const e = findClose(src, j + 1, "(", ")", "ps");
           subs.push({ text: src.slice(j + 2, e), lang: "ps" });
+          (w.subs ??= []).push({ text: src.slice(j + 2, e), lang: "ps" });
           s += SUB;
           j = e + 1;
           continue;
@@ -519,6 +524,7 @@ function lexPs(src) {
       w.sq = false;
       const e = findClose(src, i + 1, "(", ")", "ps");
       subs.push({ text: src.slice(i + 2, e), lang: "ps" });
+      (w.subs ??= []).push({ text: src.slice(i + 2, e), lang: "ps" });
       w.v += SUB;
       w.raw += src.slice(i, e + 1);
       i = e + 1;
@@ -529,6 +535,7 @@ function lexPs(src) {
       start();
       w.sq = false;
       const e = findClose(src, i + 1, "{", "}", "ps");
+      (w.subs ??= []).push({ text: "", lang: "ps", block: true });
       w.v += SUB;
       w.raw += src.slice(i, e + 1);
       i = e + 1;
@@ -540,6 +547,8 @@ function lexPs(src) {
       subs.push({ text: src.slice(i + 1, e), lang: "ps" });
       start();
       w.sq = false;
+      // ( … )는 값(명령 출력)이라 풀 수 있으면 풀고, { … }(스크립트 블록)는 값으로 풀지 않는다
+      (w.subs ??= []).push({ text: src.slice(i + 1, e), lang: "ps", block: c === "{" });
       w.v += SUB;
       w.raw += src.slice(i, e + 1);
       i = e + 1;
@@ -602,6 +611,9 @@ function lexPs(src) {
 
 // ─── 명령 조립 ───────────────────────────────────────────────────────
 
+/** 명령 자리에서 건너뛰는 bash 예약어. for·select·case는 남겨 두고 analyze에서 반복 변수만 읽는다. */
+const SH_KEYWORDS = new Set(["if", "then", "else", "elif", "fi", "while", "until", "do", "done", "!", "{", "}", "esac", "time", "coproc"]);
+
 function buildCommands(tokens, lang) {
   const cmds = [];
   let cur = newCmd();
@@ -621,12 +633,27 @@ function buildCommands(tokens, lang) {
     cur = newCmd();
   }
 
+  let skipName = false;
   for (let k = 0; k < tokens.length; k++) {
     const tk = tokens[k];
     if (tk.t === "op") {
       flush(tk.v === "|");
       continue;
     }
+    // bash 예약어: 명령 자리(첫 단어)의 then·do·else·if·while·!·{ 등은 명령 이름이 아니다. 그 뒤 단어가 명령 시작이다.
+    // function f { … } / function f() { … } 는 이름까지 건너뛰고 본문을 이어서 읽는다(f() { … }는 ( )가 구분자라 그대로 된다).
+    if (lang === "bash" && tk.t === "w" && !tk.q && cur.words.length === 0 && cur.assigns.length === 0 && cur.redirects.length === 0) {
+      if (skipName) {
+        skipName = false;
+        continue;
+      }
+      if (SH_KEYWORDS.has(tk.v)) continue;
+      if (tk.v === "function") {
+        skipName = true;
+        continue;
+      }
+    }
+    skipName = false;
     if (tk.t === "r") {
       const next = tokens[k + 1];
       let target = null;

@@ -14,6 +14,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseScript, SUB } from "./parse.mjs";
 
+export { SUB };
+
 const IS_WIN = process.platform === "win32";
 const NULL_DEVICES = new Set(["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty", "nul", "$null", "null"]);
 
@@ -87,11 +89,13 @@ export function analyzeShell(src, lang, opts) {
     unknownCode: [], // { via }
     envSets: [], // { name, value, via }
     links: [], // { link, target } 같은 명령 안에서 만든 심볼릭 링크(아직 디스크에 없음)
+    fileTexts: new Map(), // 같은 명령에서 리다이렉트로 쓴 파일 → 내용(모르면 null). 키는 fileKey(절대 경로)
     texts: [src], // 분석한 모든 스크립트 원문(디코딩한 것 포함)
   };
   const state = {
     cwd: opts.cwd,
     vars: new Map(),
+    lists: new Map(), // for 반복 변수 → 값 목록
     opts: { home: opts.home ?? (process.env.HOME || process.env.USERPROFILE || ""), env: opts.env ?? process.env, ...opts },
   };
   analyzeInto(out, src, lang, state, 0);
@@ -139,13 +143,51 @@ function expandVars(s, state, lang) {
   return s;
 }
 
-function wordValue(tok, state, lang) {
-  if (lang !== "ps" && tok.sq && tok.q && !tok.raw.includes("$")) return tok.v; // 작은따옴표만: 펼치지 않음
-  return expandVars(tok.v, state, lang);
+const MARK_RE = /\uE000(\d+)\uE001/g;
+
+function wordValue(tok, state, lang, depth = 0) {
+  return wordInfo(tok, state, lang, depth).value;
+}
+
+/**
+ * 단어 값과 "값을 모름" 여부. 모름은 원래 토큰 기준이다: 풀지 못한 치환·변수가 있으면 true.
+ * 풀어 넣은 치환 출력 안의 `$x` 같은 글자는 글자일 뿐이라 모름으로 치지 않는다(heredoc 커밋 메시지 등).
+ */
+function wordInfo(tok, state, lang, depth = 0) {
+  if (lang !== "ps" && tok.sq && tok.q && !tok.raw.includes("$")) return { value: tok.v, unknown: false }; // 작은따옴표만: 펼치지 않음
+  if (!tok.subs?.length || !tok.v.includes(SUB)) {
+    const value = expandVars(tok.v, state, lang);
+    return { value, unknown: isUnknown(value) };
+  }
+  // 명령 치환 자리: 출력을 글자 그대로 알 수 있으면(echo·printf·cat heredoc·cat 파일) 그 글로 바꾼다. 모르면 SUB로 둔다.
+  let i = 0;
+  const marked = tok.v.replace(/\u0000/g, () => `\uE000${i++}\uE001`);
+  const expanded = expandVars(marked, state, lang);
+  let unknown = isUnknown(expanded.replace(MARK_RE, ""));
+  const value = expanded.replace(MARK_RE, (m, n) => {
+    const s = tok.subs[Number(n)];
+    const r = s && !s.block && depth < 4 ? subOutput(s, state, depth + 1) : null;
+    if (r == null) unknown = true;
+    return r ?? SUB;
+  });
+  return { value, unknown };
+}
+
+/** $(…)·`…`·PowerShell ( … )의 출력. 글자 그대로 알 수 있는 단일 명령일 때만. 끝 줄바꿈은 셸처럼 뗀다. */
+function subOutput(s, state, depth) {
+  let parsed;
+  try {
+    parsed = parseScript(s.text, s.lang);
+  } catch {
+    return null;
+  }
+  if (parsed.commands.length !== 1) return null;
+  const t = literalOutput(parsed.commands[0], state, s.lang, depth);
+  return t == null ? null : t.replace(/[\r\n]+$/, "");
 }
 
 /** 값을 알 수 없는 단어(치환·모르는 변수) */
-function isUnknown(v) {
+export function isUnknown(v) {
   return v.includes(SUB) || /\$[A-Za-z_{(]/.test(v) || /%[A-Za-z_]+%/.test(v);
 }
 
@@ -250,14 +292,40 @@ function readFileText(p, cwd) {
   }
 }
 
+const ESC = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v", e: "\x1b", "\\": "\\", "0": "\0" };
+const unescape = (s) => s.replace(/\\([ntrabfve\\0])/g, (m, c) => ESC[c]);
+
+/** printf 형식: %s·%b·%d에 나머지 인자, \n 등 escape를 푼다 */
+function printfOutput(args) {
+  const fmt = args[0] ?? "";
+  const rest = args.slice(1);
+  let i = 0;
+  const one = () =>
+    fmt.replace(/%(%|[-+ #0-9.]*[sbdiqcuxXo])/g, (m, f) => {
+      if (f === "%") return "%";
+      const v = rest[i++] ?? "";
+      return f.endsWith("b") ? unescape(v) : v;
+    });
+  let out = unescape(one());
+  while (i < rest.length && /%[-+ #0-9.]*[sbdiqcuxXo]/.test(fmt)) out += unescape(one());
+  return out;
+}
+
 /** 파이프 앞 명령이 내보내는 글을 알 수 있으면 그 글(echo/printf/cat 파일/heredoc) */
-function literalOutput(pc, state, lang) {
+function literalOutput(pc, state, lang, depth = 0) {
   if (!pc) return null;
-  const argv = pc.words.map((t) => wordValue(t, state, lang));
+  const argv = pc.words.map((t) => wordValue(t, state, lang, depth));
+  if (argv.some((a) => a.includes(SUB))) return null;
   const name = cmdName(argv[0], lang);
   const heredoc = pc.redirects.find((r) => r.op === "<<" || r.op === "<<-" || r.op === "<<<");
-  if (["echo", "printf", "write-output"].includes(name)) {
-    return argv.slice(1).filter((a) => !/^-[neE]+$/.test(a)).join(" ");
+  if (name === "printf" && lang !== "ps") return printfOutput(argv.slice(1).filter((a, i) => i > 0 || a !== "--"));
+  if (["echo", "write-output"].includes(name)) {
+    const flags = [];
+    let k = 1;
+    if (name === "echo" && lang !== "ps") while (/^-[neE]+$/.test(argv[k] ?? "")) flags.push(argv[k++]);
+    const text = argv.slice(k).join(" ");
+    const esc = flags.some((f) => f.includes("e")) && !flags.some((f) => f.includes("E"));
+    return `${esc ? unescape(text) : text}${flags.some((f) => f.includes("n")) ? "" : "\n"}`;
   }
   if (["cat", "get-content", "type"].includes(name)) {
     if (heredoc) return heredoc.op === "<<<" ? heredoc.target ?? "" : heredoc.body ?? "";
@@ -269,8 +337,51 @@ function literalOutput(pc, state, lang) {
   return null;
 }
 
+/** 같은 명령에서 앞서 쓴 파일이면 그 내용(모르면 null), 아니면 디스크 내용 */
+export function fileTextIn(out, p, cwd) {
+  if (cwd != null || isAbsLike(p)) {
+    const key = fileKey(toAbs(p, cwd));
+    if (out.fileTexts.has(key)) return out.fileTexts.get(key);
+  }
+  return readFileText(p, cwd);
+}
+
+export const fileKey = (abs) => (IS_WIN ? abs.replace(/\\/g, "/").toLowerCase() : abs);
+
 function handleParsed(out, pc, prev, lang, state, depth) {
-  const argv = pc.words.map((t) => wordValue(t, state, lang));
+  // for NAME in WORDS / select NAME in WORDS: 반복 변수 값을 기억한다(본문의 $NAME을 값마다 따로 본다)
+  if (lang === "bash" && pc.words[0] && !pc.words[0].q && ["for", "select"].includes(pc.words[0].v)) {
+    const name = pc.words[1]?.v;
+    if (name && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+      if (pc.words[2]?.v === "in") {
+        const values = pc.words.slice(3).map((t) => wordValue(t, state, lang));
+        state.lists.set(name, values);
+        state.vars.set(name, values[0] ?? "");
+      } else {
+        state.lists.delete(name);
+        state.vars.set(name, SUB); // for NAME; do … (위치 인자): 값 모름
+      }
+    }
+    return;
+  }
+  const raws = [...pc.words, ...pc.assigns.map((a) => a.tok), ...pc.redirects.map((r) => r.targetTok)].filter(Boolean).map((t) => t.raw);
+  const listVar = [...state.lists.keys()].find((n) => raws.some((r) => new RegExp(`\\$\\{?${n}(?![A-Za-z0-9_])`).test(r)));
+  if (listVar) {
+    const saved = state.vars.get(listVar);
+    const values = state.lists.get(listVar);
+    state.lists.delete(listVar);
+    for (const v of values.slice(0, 20)) {
+      state.vars.set(listVar, v);
+      handleParsed(out, pc, prev, lang, state, depth);
+    }
+    state.lists.set(listVar, values);
+    state.vars.set(listVar, saved);
+    return;
+  }
+
+  const infos = pc.words.map((t) => wordInfo(t, state, lang));
+  const argv = infos.map((x) => x.value);
+  const unknown = infos.map((x) => x.unknown);
   const env = {};
   for (const a of pc.assigns) {
     const value = expandVars(a.value, state, lang);
@@ -291,15 +402,25 @@ function handleParsed(out, pc, prev, lang, state, depth) {
     if (op === "<<" || op === "<<-") stdin = { kind: "heredoc", text: r.body ?? "" };
     else if (op === "<<<") stdin = { kind: "herestring", text: r.target ?? "" };
     else if (op === "<" && r.target) {
-      const t = readFileText(r.target, state.cwd);
-      stdin = { kind: "file", text: t };
+      const p = wordValue(r.targetTok, state, lang);
+      stdin = { kind: "file", text: isUnknown(p) ? null : fileTextIn(out, p, state.cwd) };
     } else if (op === "<&") {
       /* fd 복제 */
     } else if (op === ">&") {
       // >&2, 2>&1 은 fd 복제. >& file 은 쓰기
       if (r.target && !/^(\d+|-)$/.test(r.target)) addWrite(out, wordValue(r.targetTok, state, lang), state.cwd, `${op} 리다이렉트`);
     } else if ([">", ">>", ">|", "&>", "&>>", "<>"].includes(op)) {
-      if (r.targetTok) addWrite(out, wordValue(r.targetTok, state, lang), state.cwd, `${fd ?? ""}${op} 리다이렉트`);
+      if (r.targetTok) {
+        const p = wordValue(r.targetTok, state, lang);
+        addWrite(out, p, state.cwd, `${fd ?? ""}${op} 리다이렉트`);
+        // 같은 명령 뒤쪽(git commit -F 등)에서 읽을 수 있게 쓴 내용을 기억한다. 표준 출력이 아니거나 모르면 null.
+        if (!isUnknown(p) && (state.cwd != null || isAbsLike(p)) && !NULL_DEVICES.has(p.toLowerCase())) {
+          const key = fileKey(toAbs(p, state.cwd));
+          const text = fd == null || fd === "1" || op.startsWith("&") ? literalOutput(pc, state, lang) : null;
+          const before = op === ">>" || op === "&>>" ? (out.fileTexts.has(key) ? out.fileTexts.get(key) : readFileText(p, state.cwd) ?? "") : "";
+          out.fileTexts.set(key, text == null || before == null ? null : before + text);
+        }
+      }
     }
   }
   if (stdin.kind === "none" && prev) {
@@ -311,29 +432,41 @@ function handleParsed(out, pc, prev, lang, state, depth) {
 
   // PowerShell 대입: $env:X = v / $x = v
   if (lang === "ps") {
-    const m0 = argv[0].match(/^\$env:([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?$/i);
+    const m0 = pc.words[0].raw.match(/^\$env:([A-Za-z_][A-Za-z0-9_]*)(=.*)?$/i);
     if (m0 && (m0[2] != null || argv[1] === "=")) {
-      const value = m0[2] != null ? m0[2] : argv.slice(2).join(" ");
+      const value = m0[2] != null ? expandVars(pc.words[0].v.slice(pc.words[0].v.indexOf("=") + 1), state, lang) : argv.slice(2).join(" ");
       out.envSets.push({ name: m0[1], value, via: `$env:${m0[1]} =` });
       return;
     }
-    const m1 = argv[0].match(/^\$([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?$/);
+    // 변수 이름은 펼치기 전 글자로 본다(이미 값이 있는 $m을 다시 대입할 때 값으로 바뀌지 않게)
+    const m1 = pc.words[0].raw.match(/^\$([A-Za-z_][A-Za-z0-9_]*)(=.*)?$/);
     if (m1 && (m1[2] != null || argv[1] === "=")) {
-      state.vars.set(m1[1], m1[2] != null ? m1[2] : argv.slice(2).join(" "));
+      // 오른쪽이 명령이면($null = git push …, $x = Remove-Item …) 그 명령을 분석하고, 변수 값은 모름(SUB)
+      const inline = m1[2] != null ? expandVars(pc.words[0].v.slice(pc.words[0].v.indexOf("=") + 1), state, lang) : null;
+      const rhs = inline != null ? [inline, ...argv.slice(1)].filter((x, i) => i > 0 || x !== "") : argv.slice(2);
+      const rhsTok = inline != null ? null : pc.words[2];
+      const first = rhsTok ? rhsTok.raw : rhs[0] ?? "";
+      const isCommand = rhs.length > 0 && !(rhsTok?.q ?? false) && /^[A-Za-z_&.\\/]/.test(first) && !/^\$/.test(first);
+      if (isCommand) {
+        state.vars.set(m1[1], SUB);
+        handleArgv(out, rhs, env, stdin, lang, state, depth, inline != null ? null : unknown.slice(2));
+        return;
+      }
+      state.vars.set(m1[1], rhs.join(" "));
       return;
     }
     const setEnv = pc.words.map((t) => t.raw).join(" ").match(/SetEnvironmentVariable\s*\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*,\s*['"]([^'"]*)['"]/i);
     if (setEnv) out.envSets.push({ name: setEnv[1], value: setEnv[2], via: "SetEnvironmentVariable" });
   }
 
-  handleArgv(out, argv, env, stdin, lang, state, depth);
+  handleArgv(out, argv, env, stdin, lang, state, depth, unknown);
 }
 
 function shift(a, n = 1) {
   a.splice(0, n);
 }
 
-function handleArgv(out, argvIn, envIn, stdin, lang, state, depth) {
+function handleArgv(out, argvIn, envIn, stdin, lang, state, depth, unknownIn = null) {
   const a = argvIn.slice();
   const env = { ...envIn };
   let xargs = false;
@@ -563,7 +696,7 @@ function handleArgv(out, argvIn, envIn, stdin, lang, state, depth) {
     }
     if (INTERPRETERS.has(name)) {
       interpreter(out, name, a, stdin, cwd, code);
-      out.cmds.push({ argv: a, name, env, cwd, lang, xargs, stdin });
+      out.cmds.push({ argv: a, name, env, cwd, lang, xargs, stdin, unknown: alignUnknown(argvIn, unknownIn, a) });
       return;
     }
     if (name === "git" && opts.gitAlias) {
@@ -614,8 +747,18 @@ function handleArgv(out, argvIn, envIn, stdin, lang, state, depth) {
     return;
   }
 
-  out.cmds.push({ argv: a, name, env, cwd, lang, xargs, stdin });
+  out.cmds.push({ argv: a, name, env, cwd, lang, xargs, stdin, unknown: alignUnknown(argvIn, unknownIn, a) });
   commandWrites(out, a, name, lang, cwd, stdin);
+}
+
+/**
+ * 감싸는 명령(env·npx·sudo 등)은 앞쪽만 벗기므로 남은 argv가 원래 argv의 뒷부분이면 그 자리의 "모름"을 그대로 쓴다.
+ * 별칭 펼치기처럼 모양이 바뀌면 값 글자로 다시 판정한다.
+ */
+function alignUnknown(argvIn, unknownIn, a) {
+  const off = argvIn.length - a.length;
+  if (unknownIn && off >= 0 && a.every((x, i) => x === argvIn[off + i])) return unknownIn.slice(off);
+  return a.map((x) => isUnknown(x));
 }
 
 function shQuote(s) {
@@ -1146,7 +1289,8 @@ function commandWrites(out, a, name, lang, cwd, stdin) {
       const p = parseOpts(args, ["-o", "--output", "--output-dir", "-X", "--request", "-d", "--data", "-H", "--header", "-u", "--user", "-F", "--form", "-T", "--upload-file", "-A", "--user-agent", "-e", "--referer", "-b", "--cookie", "-c", "--cookie-jar", "-m", "--max-time", "-w", "--write-out", "--data-raw", "--data-binary", "--data-urlencode", "--json", "-x", "--proxy", "--connect-timeout", "-K", "--config"]);
       const dir = p.opts.get("--output-dir") ?? ".";
       const o = p.opts.get("-o") ?? p.opts.get("--output");
-      if (o && o !== "-") addWrite(out, path.join(dir, o), cwd, "curl -o");
+      // -o /dev/null·NUL은 널 장치(쓰기 아님). 절대 경로는 --output-dir과 합치지 않는다.
+      if (o && o !== "-" && !NULL_DEVICES.has(o.toLowerCase())) addWrite(out, isAbsLike(o) ? o : path.join(dir, o), cwd, "curl -o");
       const jar = p.opts.get("-c") ?? p.opts.get("--cookie-jar");
       if (jar && jar !== "-") addWrite(out, jar, cwd, "curl -c");
       if (p.opts.has("-O") || p.opts.has("--remote-name")) {

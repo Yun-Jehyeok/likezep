@@ -127,20 +127,23 @@ export function editHook(input, env = process.env) {
 // ─── WebFetch·MCP 브라우저 (모든 세션) ───────────────────────────────
 
 const URL_KEYS = /^(url|uri|href|link|target_url|page_url)$/i;
+// 브라우저·요청 도구는 URL 키 말고 코드·함수 문자열(browser_run_code_unsafe의 code, browser_evaluate의 function 등)로도 운영 주소에 닿는다
+const BROWSER_TOOL_RE = /^WebFetch$|playwright|browser|chrome|puppeteer|fetch|http|request|curl/i;
 
-function urls(value, key = "", out = []) {
+function urls(value, key = "", out = [], all = false) {
   if (typeof value === "string") {
-    if (URL_KEYS.test(key) || /^https?:\/\//i.test(value)) out.push(value);
-  } else if (Array.isArray(value)) value.forEach((v) => urls(v, key, out));
-  else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) urls(v, k, out);
+    if (all || URL_KEYS.test(key) || /^https?:\/\//i.test(value)) out.push(value);
+  } else if (Array.isArray(value)) value.forEach((v) => urls(v, key, out, all));
+  else if (value && typeof value === "object") for (const [k, v] of Object.entries(value)) urls(v, k, out, all);
   return out;
 }
 
 export function webHook(input, env = process.env) {
-  const hits = urls(input?.tool_input ?? {}).filter((u) => PROD_HOST_RE.test(u));
+  const all = BROWSER_TOOL_RE.test(String(input?.tool_name ?? ""));
+  const hits = urls(input?.tool_input ?? {}, "", [], all).filter((u) => PROD_HOST_RE.test(u));
   if (!hits.length) return ALLOW;
   const ctx = makeContext(input, env);
-  const d = prodReadDecision([{ what: `${input.tool_name} ${hits[0]}` }], ctx);
+  const d = prodReadDecision([{ what: `${input.tool_name} ${hits[0].length > 120 ? `${hits[0].slice(0, 120)}…` : hits[0]}` }], ctx);
   if (d?.deny) return denyResult("pre-web", d.deny);
   if (d?.ask) return askResult(d.ask);
   return ALLOW;

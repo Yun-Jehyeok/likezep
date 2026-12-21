@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { analyzeShell, splitGit, cmdName, toAbs } from "./analyze.mjs";
+import { analyzeShell, splitGit, cmdName, toAbs, isUnknown, fileKey, SUB } from "./analyze.mjs";
 
 const IS_WIN = process.platform === "win32";
 const HOOK_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -82,9 +82,21 @@ export function relIn(abs, root) {
   return path.resolve(abs).replace(/\\/g, "/").slice(rs.length);
 }
 
-const inside = (rel, dir) => rel === dir.replace(/\/$/, "") || `${rel}/`.startsWith(dir.endsWith("/") ? dir : `${dir}/`);
+// Windows 파일 시스템은 대소문자를 구분하지 않는다(Tests/Acceptance = tests/acceptance). 비교는 소문자로.
+const ci = (s) => (IS_WIN ? s.toLowerCase() : s);
+const inside = (rel, dir) => {
+  const r = ci(rel);
+  const d = ci(dir);
+  return r === d.replace(/\/$/, "") || `${r}/`.startsWith(d.endsWith("/") ? d : `${d}/`);
+};
 /** rel이 dir의 조상(또는 같음)인가 — 하위까지 지우는 대상이 dir을 품는지 */
-const contains = (rel, dir) => rel === "" || `${dir}/`.startsWith(`${rel}/`);
+const contains = (rel, dir) => rel === "" || `${ci(dir)}/`.startsWith(`${ci(rel)}/`);
+
+/** 임시 폴더(os.tmpdir·TEMP·TMP·TMPDIR) 안인가. 저장소가 임시 폴더 안이면(테스트 픽스처) 저장소 판정이 먼저다. */
+export function inTempDir(p, ctx) {
+  const dirs = [os.tmpdir(), ctx.env.TEMP, ctx.env.TMP, ctx.env.TMPDIR].filter(Boolean).map((d) => realish(path.resolve(d)));
+  return dirs.some((d) => relIn(p, d) != null);
+}
 
 export function isEnvFile(base) {
   const b = base.toLowerCase();
@@ -179,7 +191,8 @@ function targetPaths(target, ctx, links = [], extraDirs = []) {
     abs = l.target;
   }
   const real = realish(abs);
-  const list = [target.abs, abs, real, ...hardlinkAliases(real, ctx, extraDirs)];
+  // 실제 경로를 먼저 둔다: Windows는 대소문자를 무시해 같은 키로 중복을 지우므로, 뒤에 두면 실제 대소문자 경로가 빠진다
+  const list = [real, target.abs, abs, ...hardlinkAliases(real, ctx, extraDirs)];
   const seen = new Set();
   return list.filter((p) => !seen.has(k(p)) && seen.add(k(p)));
 }
@@ -193,7 +206,8 @@ export function globalPathReasons(target, ctx, links = []) {
     const base = path.basename(p);
     const rel = relIn(p, ctx.root);
     const segs = p.replace(/\\/g, "/").split("/");
-    if (isEnvFile(base)) {
+    // 저장소 밖 임시 폴더(스크래치·테스트 픽스처)의 .env는 시크릿이 아니다(qa·developer가 픽스처로 만든다)
+    if (isEnvFile(base) && !(rel == null && inTempDir(p, ctx))) {
       reasons.push(R.env(p, target.via));
     } else if (segs.some((s) => s.toLowerCase() === ".git")) {
       reasons.push(R.gitDir(p, target.via));
@@ -204,8 +218,8 @@ export function globalPathReasons(target, ctx, links = []) {
     }
     if (rel != null) {
       if (inside(rel, MIGRATIONS_DIR) && rel !== MIGRATIONS_DIR) {
-        const name = rel.slice(MIGRATIONS_DIR.length + 1).split("/")[0];
-        if (existingMigrations(ctx).has(name)) reasons.push(R.migration(rel, target.via));
+        const name = ci(rel.slice(MIGRATIONS_DIR.length + 1).split("/")[0]);
+        if ([...existingMigrations(ctx)].some((m) => ci(m) === name)) reasons.push(R.migration(rel, target.via));
       } else if (target.recursive && contains(rel, MIGRATIONS_DIR) && existingMigrations(ctx).size) {
         reasons.push(R.migration(`${rel || "."} (기존 마이그레이션 포함)`, target.via));
       }
@@ -231,7 +245,8 @@ export const ROLES = {
       { dir: "e2e/", except: ["e2e/ad-hoc/"], label: "옮기기 전 E2E(e2e/)", owner: "qa" },
     ],
   },
-  qa: { allow: ["tests/acceptance/", "e2e/"], label: "테스트 파일(tests/acceptance/, e2e/)" },
+  // test-results/·playwright-report/·e2e-report/는 Playwright 실행 결과(gitignore). qa가 지우고 다시 돌린다.
+  qa: { allow: ["tests/acceptance/", "e2e/", "test-results/", "playwright-report/", "e2e-report/"], label: "테스트 파일(tests/acceptance/, e2e/, Playwright 결과 폴더)" },
   planner: { allow: ["docs/", "work/"], label: "문서(docs/, work/)" },
 };
 
@@ -310,8 +325,9 @@ const BYPASS_KEY_RE = /^(commit\.template|core\.editor|core\.hookspath|sequence\
 const BYPASS_SECTION_RE = /^(alias|trailer|include|includeif|core|commit|sequence|rebase)(\.|$)/i;
 const BYPASS_ENV_RE = /^(GIT_EDITOR|GIT_SEQUENCE_EDITOR|EDITOR|VISUAL|GIT_CONFIG.*|GIT_TEMPLATE_DIR|GIT_EXEC_PATH)$/i;
 // 앞이 글자·:·/·.·-이면 트레일러가 아니다(pnpm test:acceptance:e2e, tests/acceptance: 등)
-const TRAILER_RE = /(^|[^\w:./-])acceptance\s*[:=]/i;
-const TRAILER_LINE_RE = /^\s*acceptance\s*[:=]/im;
+// 글자 그대로의 \n·\r·\t(printf·echo -e가 줄바꿈으로 바꿈)와 PowerShell `n 뒤도 줄 시작으로 본다
+const TRAILER_RE = /(^|[^\w:./-]|\\[nrt]|`[nrt])acceptance\s*[:=]/i;
+const TRAILER_LINE_RE = /(^|\\[nrt]|`[nrt])[ \t]*acceptance\s*[:=]/im;
 const WRITE_API_RE =
   /writeFile|appendFile|createWriteStream|copyFile|\bcpSync|\bcp\s*\(|renameSync|\brename\s*\(|unlink|\brmSync|\brm\s*\(|rmdir|mkdir|truncate|symlink|\blink(Sync)?\s*\(|open\s*\([^)]*['"][wax+]|write_text|write_bytes|shutil\.|os\.(remove|rename|replace|unlink|rmdir|makedirs|mkdir|link|symlink)|Set-Content|Add-Content|Out-File|Remove-Item|Copy-Item|Move-Item|New-Item|WriteAll|AppendAll|File\]::(Delete|Copy|Move|Create)|execSync|spawnSync|execFile|\bexec\s*\(|\bspawn\s*\(|\bsystem\s*\(|subprocess|child_process|popen|`/;
 const GLOBAL_MENTION_RE = /(^|[\s'"`/\\(,=])\.env(?!\.example\b)(\.[\w.-]+)?(?=$|[\s'"`/\\),;])|prisma[/\\]+migrations|(^|[\s'"`/\\])\.git[/\\]|\.gitconfig/i;
@@ -358,6 +374,11 @@ const D = {
     id: "acceptance-trailer",
     why: `${how}: qa 커밋(Acceptance 트레일러)의 메시지를 그대로 쓰게 됩니다. qa가 아닌 변경이 qa 커밋으로 보입니다.`,
     instead: "새 커밋을 따로 만드세요(`git commit -m \"…\"`). qa 커밋은 고치거나 합치지 않습니다.",
+  }),
+  unknownMsg: (how) => ({
+    id: "acceptance-trailer",
+    why: `커밋 메시지의 출처를 알 수 없습니다(${how}). qa 커밋 메시지(Acceptance 트레일러)를 끌어올 수 있어 qa가 아닌 역할은 쓰지 않습니다.`,
+    instead: "메시지를 글자 그대로 쓰세요: `git commit -m \"…\"` 또는 heredoc `git commit -F - <<'EOF' … EOF` / `-m \"$(cat <<'EOF' … EOF)\"`.",
   }),
   rewrite: (how) => ({
     id: "history-rewrite",
@@ -483,7 +504,7 @@ function curlIsWrite(args) {
       const method = m[1] ?? args[i + 1] ?? "";
       if (!/^(GET|HEAD|OPTIONS)$/i.test(method)) return `--request ${method}`;
     }
-    if (/^--(data|data-raw|data-binary|data-urlencode|json|form|form-string|upload-file)(=|$)/.test(x)) return x;
+    if (/^--(data|data-ascii|data-raw|data-binary|data-urlencode|json|form|form-string|upload-file)(=|$)/.test(x)) return x;
     if (/^-[a-zA-Z]*[dFT]/.test(x) && !x.startsWith("--")) return x;
   }
   return null;
@@ -534,9 +555,11 @@ function prodTouch(c) {
   const mentions = args.filter((x) => PROD_HOST_RE.test(x));
   const name = c.name;
   // 성능 측정 스크립트: 기본 대상이 운영
+  // node 스크립트는 cwd 기준 절대 경로의 파일 이름으로 본다(cd perf && node measure-learn.mjs)
+  const script = ["node", "tsx", "bun", "deno"].includes(name) ? args.find((x) => !x.startsWith("-") && /\.[cm]?[jt]s$/i.test(x)) : null;
   const isPerf =
     (["pnpm", "npm", "yarn"].includes(name) && args.some((x) => /^perf:learn$/.test(x))) ||
-    (["node", "tsx"].includes(name) && args.some((x) => /perf[\\/]measure-learn\.mjs$/.test(x)));
+    (script != null && path.basename(c.cwd != null ? toAbs(script, c.cwd) : script.replace(/\\/g, "/")).toLowerCase() === "measure-learn.mjs");
   if (isPerf) {
     const base = optValue(args, ["--base"]);
     if (base == null || PROD_HOST_RE.test(base)) return { read: "성능 측정(perf:learn, 대상 운영)" };
@@ -574,25 +597,37 @@ export function evaluateShell(command, lang, ctx) {
   const ask = [];
   const commits = [];
 
-  const envNames = [...analysis.envSets.map((e) => e.name), ...analysis.cmds.flatMap((c) => Object.keys(c.env))];
-  for (const n of envNames) {
+  const envValues = [...analysis.envSets, ...analysis.cmds.flatMap((c) => Object.entries(c.env).map(([name, value]) => ({ name, value })))];
+  // 테스트용 임시 저장소의 git 설정 격리(GIT_CONFIG_GLOBAL=/dev/null 또는 임시 폴더 파일)는 이 저장소에서 git을 돌리지 않을 때만 허용
+  const gitInRepo = analysis.cmds.some((c) => c.name === "git" && (() => {
+    const g = splitGit(c.argv);
+    const dir = g.cwd ? (c.cwd == null && !path.isAbsolute(g.cwd) ? null : toAbs(g.cwd, c.cwd)) : c.cwd;
+    return dir == null || relIn(dir, ctx.root) != null;
+  })());
+  for (const { name: n, value } of envValues) {
+    if (/^GIT_CONFIG_NOSYSTEM$/i.test(n)) continue; // 시스템 설정을 끄기만 한다(설정을 더하지 못함)
+    if (/^GIT_CONFIG_(GLOBAL|SYSTEM)$/i.test(n) && !gitInRepo && isolatedConfig(String(value ?? ""), ctx)) continue;
     if (BYPASS_ENV_RE.test(n)) deny.push(D.bypassEnv(n));
     if (/^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$/i.test(n)) deny.push(D.aws(`자격 증명(${n})을 명령에 직접 넣었습니다`));
   }
-  const envValues = [...analysis.envSets, ...analysis.cmds.flatMap((c) => Object.entries(c.env).map(([name, value]) => ({ name, value })))];
   for (const e of envValues) {
     if (PROD_HOST_RE.test(e.value)) ask.push(prodRead(`환경변수 ${e.name}=${e.value}`));
     for (const h of dbHosts(e.value)) deny.push(D.db(h));
     if (/^PGHOST$/i.test(e.name) && !LOCAL_HOSTS.has(String(e.value).toLowerCase())) deny.push(D.db(e.value));
   }
 
+  const seq = { moved: false };
   for (const c of analysis.cmds) {
     const a = c.argv;
     const name = c.name;
     const cenv = { ...ctx.env, ...Object.fromEntries(analysis.envSets.map((e) => [e.name, e.value])), ...c.env };
     for (const x of a) for (const h of dbHosts(x)) deny.push(D.db(h));
 
-    if (name === "git") gitRules(c, ctx, deny, commits);
+    if (name === "git") {
+      gitRules(c, ctx, deny, commits, analysis, seq);
+      // 이 뒤의 HEAD·ORIG_HEAD는 판정 시점과 다른 커밋일 수 있다
+      if (/^(reset|checkout|switch|rebase|merge|pull|am|cherry-pick|revert|commit|stash|update-ref)$/.test(splitGit(c.argv).sub ?? "")) seq.moved = true;
+    }
     else if (["ssh", "scp", "sftp", "mosh", "ssh-copy-id", "enter-pssession", "new-pssession"].includes(name)) deny.push(D.ssh(name));
     else if (name === "rsync" && a.slice(1).some((x) => /^[^/\\:-][^/\\:]+:/.test(x) || /^-e$|^--rsh/.test(x))) deny.push(D.ssh("rsync(원격)"));
     else if (name === "aws") {
@@ -612,7 +647,7 @@ export function evaluateShell(command, lang, ctx) {
     else if (["eb", "serverless", "sls", "pm2"].includes(name) && a[1] === "deploy") deny.push(D.iac(`${name} deploy`));
     else if (name === "gh") ghRules(c, deny);
     else if (["psql", "pg_dump", "pg_restore", "pg_dumpall", "createdb", "dropdb", "pgcli", "pg_basebackup"].includes(name)) {
-      const h = optValue(a.slice(1), ["-h", "--host"]);
+      const h = optValue(a.slice(1), ["-h", "--host"]) ?? a.slice(1).find((x) => /^-h[^-]/.test(x))?.slice(2) ?? null;
       const conn = a.slice(1).join(" ").match(/\bhost\s*=\s*([^\s'"]+)/i);
       for (const host of [h, conn?.[1]]) if (host != null && !LOCAL_HOSTS.has(host.toLowerCase()) && !RESERVED_HOST_RE.test(host) && !host.includes("$")) deny.push(D.db(host));
     }
@@ -651,12 +686,51 @@ export function evaluateShell(command, lang, ctx) {
   return { deny: dedupe(deny), ask: dedupeAsk(ask), commits, analysis };
 }
 
+/** GIT_CONFIG_GLOBAL 값이 널 장치이거나 임시 폴더(저장소 밖) 파일인가 */
+function isolatedConfig(v, ctx) {
+  if (/^(\/dev\/null|nul|\$null)$/i.test(v)) return true;
+  if (!v || isUnknown(v)) return false;
+  const abs = toAbs(v, ctx.cwd);
+  return relIn(abs, ctx.root) == null && inTempDir(abs, ctx);
+}
+
 function dedupeAsk(list) {
   const seen = new Set();
   return list.filter((a) => !seen.has(a.what) && seen.add(a.what));
 }
 
-function gitRules(c, ctx, deny, commits) {
+/** 판정 시점에 어느 커밋인지 알 수 없는 rev: reflog·ORIG_HEAD류, 또는 같은 명령 앞에서 HEAD를 옮긴 뒤의 HEAD 기준 */
+function revUnknown(rev, seq) {
+  if (isUnknown(rev)) return true;
+  if (/^(ORIG_HEAD|FETCH_HEAD|MERGE_HEAD|CHERRY_PICK_HEAD|REVERT_HEAD|REBASE_HEAD|AUTO_MERGE)\b/i.test(rev) || rev.includes("@{")) return true;
+  return seq.moved && /^(HEAD|@)([~^]|$)/i.test(rev);
+}
+
+/** git 표준 입력(-F -, am, commit-tree)의 글. 파이프·파일이 있는데 글을 모르면 unknown. */
+function stdinSource(c) {
+  const st = c.stdin ?? { kind: "none" };
+  if (st.kind === "none") return { text: null, label: "(표준 입력 없음)" };
+  if (st.text == null) return { unknown: true, label: st.kind === "pipe" ? "(파이프로 받은 다른 명령의 출력)" : "(읽을 수 없는 표준 입력)" };
+  return { text: st.text, label: "(표준 입력)" };
+}
+
+/** -F 등 메시지 파일의 글. 표준 입력·같은 명령에서 쓴 파일·디스크 순. 치환·장치 파일 등 내용을 모르면 unknown. */
+function messageSource(f, c, cwd, an) {
+  if (f == null) return { text: null, label: "(없음)" };
+  if (f === "-" || /^\/dev\/(stdin|fd\/0)$/i.test(f)) return stdinSource(c);
+  if (isUnknown(f)) return { unknown: true, label: `${f.replace(/\u0000/g, "<(…)")}(치환)` };
+  if (/^\/(dev|proc)\//i.test(f)) return { unknown: true, label: `${f}(장치 파일)` };
+  if (cwd == null && !path.isAbsolute(f)) return { unknown: true, label: `${f}(모르는 폴더)` };
+  const key = fileKey(toAbs(f, cwd));
+  if (an?.fileTexts?.has(key)) {
+    const t = an.fileTexts.get(key);
+    return t == null ? { unknown: true, label: `${f}(같은 명령에서 내용을 모르게 씀)` } : { text: t, label: f };
+  }
+  if (an?.writes?.some((w) => fileKey(w.abs) === key)) return { unknown: true, label: `${f}(같은 명령에서 바꿈)` };
+  return { text: readText(f, cwd), label: f };
+}
+
+function gitRules(c, ctx, deny, commits, an, seq) {
   const g = splitGit(c.argv);
   const cwd = g.cwd ? toAbs(g.cwd, c.cwd) : c.cwd;
   const args = g.args;
@@ -671,12 +745,20 @@ function gitRules(c, ctx, deny, commits) {
       let positional = [];
       for (let i = 0; i < args.length; i++) {
         const x = args[i];
-        if (/^--(force|force-with-lease|force-if-includes)(=|$)/.test(x)) deny.push(D.forcePush(x));
-        else if (x === "--mirror") deny.push(D.forcePush("--mirror"));
-        else if (x === "--all" || x === "--branches") deny.push(D.protectedPush(`${x}(master 포함)`));
-        else if (/^--(repo|receive-pack|exec|push-option|recurse-submodules|signed)$/.test(x)) i++;
-        else if (x.startsWith("--")) continue;
-        else if (/^-[a-zA-Z]+$/.test(x)) {
+        if (x === "--") {
+          positional.push(...args.slice(i + 1));
+          break;
+        }
+        if (x.startsWith("--")) {
+          // git은 긴 옵션의 고유 접두어도 받는다(--forc, --force-with, --mirr, --al). 후보 중 위험한 것이 하나라도 있으면 막는다.
+          const opt = x.slice(2).split("=")[0];
+          const cands = PUSH_LONG.includes(opt) ? [opt] : PUSH_LONG.filter((o) => o.startsWith(opt));
+          if (cands.some((o) => /^(force|force-with-lease|force-if-includes|mirror)$/.test(o))) deny.push(D.forcePush(x));
+          else if (cands.some((o) => o === "all" || o === "branches")) deny.push(D.protectedPush(`${x}(master 포함)`));
+          else if (!x.includes("=") && cands.length === 1 && PUSH_LONG_VALUE.has(cands[0])) i++;
+          continue;
+        }
+        if (/^-[a-zA-Z]+$/.test(x)) {
           if (x.slice(1).includes("f")) deny.push(D.forcePush(x));
           if (x.endsWith("o")) i++;
         } else positional.push(x);
@@ -697,6 +779,9 @@ function gitRules(c, ctx, deny, commits) {
       break;
     }
     case "add": {
+      // --dry-run(-n)은 올리지 않고 목록만 본다. 이 저장소 밖(스크래치의 테스트용 저장소)은 팀 규칙 대상이 아니다.
+      if (args.some((x) => x === "--dry-run" || (/^-[a-zA-Z]+$/.test(x) && x.includes("n")))) break;
+      if (cwd != null && relIn(cwd, ctx.root) == null) break;
       for (const x of args) {
         if (/(^|[\\/])claude\.md$/i.test(x)) deny.push(D.claudeMd());
         if (x === "-f" || x === "--force" || (/^-[a-zA-Z]+$/.test(x) && x.includes("f"))) deny.push(D.addForce());
@@ -730,14 +815,29 @@ function gitRules(c, ctx, deny, commits) {
     case "tag": {
       if (g.sub === "commit" && !args.some((x) => ["-h", "--help", "--dry-run"].includes(x))) commits.push({ cwd });
       if (!nonQa) break;
-      const hasMsg = args.some((x) => /^(-m|--message)(=|$)/.test(x) || /^-[a-zA-Z]*m/.test(x) && !x.startsWith("--"));
+      const hasMsg = args.some((x) => /^(-m|--message)(=|$)/.test(x) || (/^-[a-zA-Z]*m/.test(x) && !x.startsWith("--")));
+      const hasFile = args.some((x) => /^(-F|--file)(=|$)/.test(x) || /^-F./.test(x));
       for (let i = 0; i < args.length; i++) {
         const x = args[i];
-        let m = x.match(/^(?:-F|--file)(?:=(.*))?$/) ?? x.match(/^-F(.+)$/);
+        // 메시지·트레일러 값에 값을 모르는 치환·변수가 있으면 출처를 알 수 없다(qa 커밋 메시지를 끌어올 수 있음)
+        let m = x.match(/^(?:-m|--message|--trailer)(?:=(.*))?$/s) ?? (x.startsWith("--") ? null : x.match(/^-m(.+)$/s) ?? x.match(/^-[a-zA-Z]+m()$/));
+        if (m && m[1] === "") m[1] = undefined; // -am 같은 묶음: 값은 다음 인자
+        if (m) {
+          const v = m[1] ?? args[i + 1];
+          // 모름은 토큰 기준(풀어 넣은 heredoc 글 안의 $x는 글자). c.unknown이 없으면 값 글자로 판정.
+          const at = g.subIndex + 1 + (m[1] == null ? i + 1 : i);
+          const unk = c.unknown ? c.unknown[at] === true : v != null && isUnknown(v);
+          if (m[1] == null) i++;
+          if (v != null && unk) deny.push(D.unknownMsg(`git ${g.sub} ${x.split("=")[0]} ${v.replace(/\u0000/g, "$(…)").slice(0, 60)}`));
+          continue;
+        }
+        m = x.match(/^(?:-F|--file)(?:=(.*))?$/) ?? x.match(/^-F(.+)$/);
         if (m) {
           const f = m[1] ?? args[i + 1];
-          const t = f === "-" ? c.stdin?.text : readText(f ?? "", cwd);
-          if (hasTrailerLine(t)) deny.push(D.trailer(`-F ${f}`));
+          if (m[1] == null) i++;
+          const src = messageSource(f, c, cwd, an);
+          if (src.unknown) deny.push(D.unknownMsg(`git ${g.sub} -F ${src.label}`));
+          else if (hasTrailerLine(src.text)) deny.push(D.trailer(`-F ${src.label}`));
           continue;
         }
         m = x.match(/^(?:-t|--template)(?:=(.*))?$/);
@@ -749,14 +849,23 @@ function gitRules(c, ctx, deny, commits) {
         m = x.match(/^(?:-c|-C|--reuse-message|--reedit-message)(?:=(.*))?$/) ?? x.match(/^-[cC](.+)$/);
         if (m && g.sub === "commit") {
           const rev = m[1] ?? args[i + 1];
-          if (rev && hasTrailerLine(commitMessage(cwd, rev, ctx.env))) deny.push(D.reuseQa(`git commit ${x.slice(0, 2)} ${rev}`));
+          if (rev && revUnknown(rev, seq)) deny.push(D.unknownMsg(`git commit ${x.slice(0, 2)} ${rev}(어느 커밋인지 판정 시점에 알 수 없음)`));
+          else if (rev && hasTrailerLine(commitMessage(cwd, rev, ctx.env))) deny.push(D.reuseQa(`git commit ${x.slice(0, 2)} ${rev}`));
           continue;
         }
         m = x.match(/^--fixup=(?:amend|reword):(.+)$/);
-        if (m && hasTrailerLine(commitMessage(cwd, m[1], ctx.env))) deny.push(D.reuseQa(`git commit ${x}`));
+        if (m && (revUnknown(m[1], seq) || hasTrailerLine(commitMessage(cwd, m[1], ctx.env)))) deny.push(D.reuseQa(`git commit ${x}`));
       }
-      if (g.sub === "commit" && args.includes("--amend") && !hasMsg && !args.some((x) => /^(-F|--file|-c|-C|--reuse-message|--reedit-message)/.test(x))) {
-        if (hasTrailerLine(commitMessage(cwd, "HEAD", ctx.env))) deny.push(D.reuseQa("git commit --amend (메시지 유지)"));
+      const reuses = args.some((x) => /^(-c|-C|--reuse-message|--reedit-message)/.test(x));
+      if (g.sub === "commit" && args.includes("--amend") && !hasMsg && !hasFile && !reuses) {
+        if (seq.moved) deny.push(D.unknownMsg("git commit --amend (앞에서 HEAD를 옮긴 뒤 메시지 유지)"));
+        else if (hasTrailerLine(commitMessage(cwd, "HEAD", ctx.env))) deny.push(D.reuseQa("git commit --amend (메시지 유지)"));
+      }
+      // commit-tree는 -m·-F가 없으면 표준 입력을 메시지로 읽는다
+      if (g.sub === "commit-tree" && !hasMsg && !hasFile) {
+        const src = stdinSource(c);
+        if (src.unknown) deny.push(D.unknownMsg(`git commit-tree ${src.label}`));
+        else if (hasTrailerLine(src.text)) deny.push(D.trailer(`git commit-tree ${src.label}`));
       }
       break;
     }
@@ -782,9 +891,11 @@ function gitRules(c, ctx, deny, commits) {
     }
     case "am": {
       if (!nonQa) break;
+      if (args.some((x) => /^(--continue|--skip|--abort|--quit|--show-current-patch)/.test(x))) break;
       const files = args.filter((x) => !x.startsWith("-"));
-      const texts = files.length ? files.map((f) => readText(f, cwd)) : [c.stdin?.text];
-      if (texts.some(hasTrailerLine)) deny.push(D.trailer("git am 메일"));
+      const srcs = files.length ? files.map((f) => messageSource(f, c, cwd, an)) : [stdinSource(c)];
+      if (srcs.some((x) => x.unknown)) deny.push(D.unknownMsg(`git am ${srcs.find((x) => x.unknown).label}`));
+      else if (srcs.some((x) => hasTrailerLine(x.text))) deny.push(D.trailer("git am 메일"));
       break;
     }
     case "filter-branch":
@@ -798,6 +909,14 @@ function gitRules(c, ctx, deny, commits) {
       break;
   }
 }
+
+/** git push 긴 옵션(git 2.4x 기준). 접두어 판정에 쓴다. */
+const PUSH_LONG = (
+  "all branches mirror tags follow-tags no-follow-tags atomic no-atomic dry-run porcelain delete prune verbose quiet progress no-progress " +
+  "no-verify verify force no-force force-with-lease no-force-with-lease force-if-includes no-force-if-includes repo set-upstream thin no-thin " +
+  "receive-pack exec push-option no-push-option signed no-signed recurse-submodules no-recurse-submodules ipv4 ipv6"
+).split(" ");
+const PUSH_LONG_VALUE = new Set(["repo", "receive-pack", "exec", "push-option"]);
 
 function currentBranch(cwd, env) {
   const r = gitSync(cwd, ["rev-parse", "--abbrev-ref", "HEAD"], env);
@@ -826,7 +945,8 @@ function ghRules(c, deny) {
   hit(s1 === "alias" && /^(set|import)$/.test(s2 ?? ""), `gh alias ${s2}(숨은 명령)`);
   if (s1 === "api") {
     const args = c.argv.slice(2);
-    const method = (optValue(args, ["-X", "--method"]) ?? "").toUpperCase();
+    const attached = args.find((x) => /^-X[A-Za-z]+$/.test(x));
+    const method = (optValue(args, ["-X", "--method"]) ?? attached?.slice(2) ?? "").toUpperCase();
     const hasFields = args.some((x) => /^(-f|-F|--field|--raw-field|--input)(=|$)/.test(x) || /^-[fF].+/.test(x));
     const effective = method || (hasFields ? "POST" : "GET");
     const ep = args.find((x) => !x.startsWith("-") && (x.includes("/") || x === "graphql"));
