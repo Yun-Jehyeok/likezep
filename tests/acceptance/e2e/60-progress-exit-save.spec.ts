@@ -293,6 +293,73 @@ test.describe("FR-C-06 강의실을 나갈 때 마지막 재생 위치 저장", 
       completed: true,
     });
   });
+
+  // qa 판정 중 보강 (2026-12-21): 한 번 나갈 때 beforeunload 저장과 언마운트 저장이 겹쳐 두 번 나가지 않는지
+  test('FR-C-06 한 번 나갈 때 이탈 저장 요청은 한 번만 나간다 ("강의 목록" 버튼·새로고침)', async ({ context, page }) => {
+    const { c, log, video } = await prepare(context, page);
+    const lessonId = c.lessons[0].id;
+    await openCourse(page, log, c.id);
+    await startPlaying(page);
+    let x = await seekTo(page, 150, true);
+    const token = await pageToken(page);
+    let mark = log.mark();
+
+    await page.getByRole("button", { name: LIST_BUTTON, exact: true }).click();
+    await expect(page).toHaveURL(`${BASE_URL}/learn`);
+    const s = await expectExitSave(log, { mark, lessonId, x, token, label: '"강의 목록" 버튼' });
+    await waitSaved(log, s, '"강의 목록" 버튼');
+    await page.waitForTimeout(1_500);
+    expect(log.since(mark).length, '"강의 목록" 버튼으로 한 번 나갈 때 저장 요청 수').toBe(1);
+
+    await enterFromList(page, c.title);
+    await startPlaying(page);
+    x = await seekTo(page, 200, true);
+    await page.waitForTimeout(500);
+    mark = log.mark();
+    video.hold(); // 새 문서의 첫 주기 저장(FR-C-01)이 섞이지 않게 영상 주소를 잡아 둔다
+    await page.reload();
+    await expectExitSave(log, { mark, lessonId, x, token, label: "새로고침" });
+    await page.waitForTimeout(1_500);
+    expect(log.since(mark).length, "새로고침으로 한 번 나갈 때 저장 요청 수").toBe(1);
+    video.release();
+    await waitVideoReady(page);
+  });
+
+  // qa 판정 중 보강 (2026-12-21): 토큰이 없거나 유효하지 않아 저장이 401로 실패해도 화면은 깨지지 않는다
+  for (const tokenCase of ["유효하지 않은 토큰", "토큰 없음"] as const) {
+    test(`FR-C-06 이탈 저장이 401로 실패해도(${tokenCase}) 화면 이동은 그대로이고 오류가 나지 않는다`, async ({ context, page }) => {
+      const { c, log, token } = await prepare(context, page);
+      const lessonId = c.lessons[0].id;
+      const pageErrors: string[] = [];
+      page.on("pageerror", (e) => pageErrors.push(e.message));
+
+      await openCourse(page, log, c.id);
+      await startPlaying(page);
+      const x = await seekTo(page, 150, true);
+      const bad = tokenCase === "유효하지 않은 토큰" ? "e2e60.invalid.token" : null;
+      await page.evaluate((t) => {
+        if (t) localStorage.setItem("auth_token", t);
+        else localStorage.removeItem("auth_token");
+      }, bad);
+      const mark = log.mark();
+
+      await page.getByRole("button", { name: LIST_BUTTON, exact: true }).click();
+      await expect(page, "강의 목록으로 이동").toHaveURL(`${BASE_URL}/learn`);
+      await expect(page.getByRole("heading", { name: "강의실", level: 1 }), "강의 목록 화면").toBeVisible();
+
+      const s = await log.waitFor((r) => r.seq > mark && r.lessonId === lessonId);
+      expect(s, `${tokenCase}: 이탈 저장 요청은 나간다`).toBeDefined();
+      expect(s!.origin, `${tokenCase}: 저장 주소`).toBe(new URL(API_URL).origin);
+      expect(s!.auth, `${tokenCase}: 저장 요청 토큰`).toBe(bad ? `Bearer ${bad}` : null);
+      expect(Number(s!.body?.watchedSeconds), `${tokenCase}: 저장한 위치`).toBeGreaterThanOrEqual(x);
+      await expect.poll(() => s!.status, { message: `${tokenCase}: 저장 응답`, timeout: 5_000 }).toBe(401);
+
+      await page.waitForTimeout(800);
+      expect(pageErrors, `${tokenCase}: 페이지 오류(처리 안 된 예외)`).toEqual([]);
+      const server = await serverLesson(token, c.id, lessonId);
+      expect(server.watchedSeconds, `${tokenCase}: 인증 실패 저장은 서버 값을 바꾸지 않는다`).toBeLessThan(x - 5);
+    });
+  }
 });
 
 test.describe("FR-C-01 레슨 전환 저장과 5초 주기 저장은 지금과 같다", () => {
