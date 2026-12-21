@@ -182,15 +182,51 @@ function hardlinkAliases(real, ctx, extraDirs = []) {
   return out;
 }
 
+function isLink(p) {
+  try {
+    const st = fs.lstatSync(p);
+    if (st.isSymbolicLink()) return true;
+    // Windows 정션은 lstat에서 심볼릭 링크로 안 보일 수 있다: 실제 경로가 달라지면 링크로 본다
+    return st.isDirectory() && k(fs.realpathSync.native(p)) !== k(path.join(realish(path.dirname(p)), path.basename(p)));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * git 명령이 이 저장소를 대상으로 하는가. cwd(-C 포함)는 실제 경로(정션·심볼릭 링크 해제)로 보고,
+ * GIT_DIR·GIT_WORK_TREE·--git-dir·--work-tree가 저장소 안을 가리키거나 값을 모르면 저장소 안으로 본다.
+ */
+export function gitTargetsRepo(c, envSets, ctx) {
+  const g = splitGit(c.argv);
+  const dir = g.cwd ? (c.cwd == null && !path.isAbsolute(g.cwd) && !/^[a-zA-Z]:[\\/]|^\/[a-zA-Z]\//.test(g.cwd) ? null : toAbs(g.cwd, c.cwd)) : c.cwd;
+  const envOf = (name) => {
+    if (c.env && Object.keys(c.env).some((x) => x.toUpperCase() === name)) return Object.entries(c.env).find(([x]) => x.toUpperCase() === name)[1];
+    const e = [...envSets].reverse().find((x) => x.name.toUpperCase() === name);
+    return e ? e.value : null;
+  };
+  const pointers = [g.gitDir, g.workTree, envOf("GIT_DIR"), envOf("GIT_WORK_TREE")].filter((v) => v != null);
+  for (const v of pointers) {
+    if (v === "" || isUnknown(v)) return true;
+    if (dir == null && !path.isAbsolute(v) && !/^\/[a-zA-Z]\//.test(v)) return true;
+    if (relIn(realish(toAbs(v, dir)), ctx.root) != null) return true;
+  }
+  if (g.gitDir != null || envOf("GIT_DIR") != null) return false; // 저장소 밖 git 디렉터리를 명시
+  if (dir == null) return true;
+  return relIn(realish(dir), ctx.root) != null;
+}
+
 /** 쓰기 대상 → 검사할 경로들(원래 경로, 같은 명령에서 만든 링크·실제 경로, 하드 링크 별칭) */
 function targetPaths(target, ctx, links = [], extraDirs = []) {
   let abs = target.abs;
+  // 같은 명령에서 만든 링크: 링크 자체이거나 링크 아래 경로(디렉터리 링크·정션)면 대상 쪽으로 푼다
   for (let i = 0; i < 5; i++) {
-    const l = links.find((x) => k(x.link) === k(abs));
+    const l = links.find((x) => k(x.link) === k(abs) || k(abs).startsWith(`${k(x.link).replace(/\/$/, "")}/`));
     if (!l) break;
-    abs = l.target;
+    abs = path.resolve(l.target, path.relative(l.link, abs));
   }
-  const real = realish(abs);
+  // 링크 자체를 지우는 쓰기(rm 링크, rmdir 정션)는 링크를 따라가지 않는다(부모 폴더까지만 실제 경로로)
+  const real = target.noFollow && isLink(abs) ? path.join(realish(path.dirname(abs)), path.basename(abs)) : realish(abs);
   // 실제 경로를 먼저 둔다: Windows는 대소문자를 무시해 같은 키로 중복을 지우므로, 뒤에 두면 실제 대소문자 경로가 빠진다
   const list = [real, target.abs, abs, ...hardlinkAliases(real, ctx, extraDirs)];
   const seen = new Set();
@@ -597,16 +633,13 @@ export function evaluateShell(command, lang, ctx) {
   const ask = [];
   const commits = [];
 
-  const envValues = [...analysis.envSets, ...analysis.cmds.flatMap((c) => Object.entries(c.env).map(([name, value]) => ({ name, value })))];
+  const envValues = [...analysis.envSets, ...analysis.cmds.flatMap((c) => Object.entries(c.env).map(([name, value]) => ({ name, value, cwd: c.cwd })))];
   // 테스트용 임시 저장소의 git 설정 격리(GIT_CONFIG_GLOBAL=/dev/null 또는 임시 폴더 파일)는 이 저장소에서 git을 돌리지 않을 때만 허용
-  const gitInRepo = analysis.cmds.some((c) => c.name === "git" && (() => {
-    const g = splitGit(c.argv);
-    const dir = g.cwd ? (c.cwd == null && !path.isAbsolute(g.cwd) ? null : toAbs(g.cwd, c.cwd)) : c.cwd;
-    return dir == null || relIn(dir, ctx.root) != null;
-  })());
-  for (const { name: n, value } of envValues) {
+  const gitInRepo = analysis.cmds.some((c) => c.name === "git" && gitTargetsRepo(c, analysis.envSets, ctx));
+  for (const { name: n, value, cwd: ecwd } of envValues) {
     if (/^GIT_CONFIG_NOSYSTEM$/i.test(n)) continue; // 시스템 설정을 끄기만 한다(설정을 더하지 못함)
-    if (/^GIT_CONFIG_(GLOBAL|SYSTEM)$/i.test(n) && !gitInRepo && isolatedConfig(String(value ?? ""), ctx)) continue;
+    // 상대 경로는 그 값을 정한 시점의 폴더(cd한 곳) 기준
+    if (/^GIT_CONFIG_(GLOBAL|SYSTEM)$/i.test(n) && !gitInRepo && isolatedConfig(String(value ?? ""), ctx, ecwd === undefined ? ctx.cwd : ecwd)) continue;
     if (BYPASS_ENV_RE.test(n)) deny.push(D.bypassEnv(n));
     if (/^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$/i.test(n)) deny.push(D.aws(`자격 증명(${n})을 명령에 직접 넣었습니다`));
   }
@@ -687,10 +720,11 @@ export function evaluateShell(command, lang, ctx) {
 }
 
 /** GIT_CONFIG_GLOBAL 값이 널 장치이거나 임시 폴더(저장소 밖) 파일인가 */
-function isolatedConfig(v, ctx) {
+function isolatedConfig(v, ctx, base = ctx.cwd) {
   if (/^(\/dev\/null|nul|\$null)$/i.test(v)) return true;
   if (!v || isUnknown(v)) return false;
-  const abs = toAbs(v, ctx.cwd);
+  if (base == null && !path.isAbsolute(v) && !/^\/[a-zA-Z]\//.test(v)) return false;
+  const abs = toAbs(v, base);
   return relIn(abs, ctx.root) == null && inTempDir(abs, ctx);
 }
 
@@ -711,6 +745,7 @@ function stdinSource(c) {
   const st = c.stdin ?? { kind: "none" };
   if (st.kind === "none") return { text: null, label: "(표준 입력 없음)" };
   if (st.text == null) return { unknown: true, label: st.kind === "pipe" ? "(파이프로 받은 다른 명령의 출력)" : "(읽을 수 없는 표준 입력)" };
+  if (st.dynamic) return { unknown: true, label: "(따옴표 없는 heredoc 본문의 치환·변수)" };
   return { text: st.text, label: "(표준 입력)" };
 }
 
@@ -781,7 +816,7 @@ function gitRules(c, ctx, deny, commits, an, seq) {
     case "add": {
       // --dry-run(-n)은 올리지 않고 목록만 본다. 이 저장소 밖(스크래치의 테스트용 저장소)은 팀 규칙 대상이 아니다.
       if (args.some((x) => x === "--dry-run" || (/^-[a-zA-Z]+$/.test(x) && x.includes("n")))) break;
-      if (cwd != null && relIn(cwd, ctx.root) == null) break;
+      if (!gitTargetsRepo(c, an?.envSets ?? [], ctx)) break;
       for (const x of args) {
         if (/(^|[\\/])claude\.md$/i.test(x)) deny.push(D.claudeMd());
         if (x === "-f" || x === "--force" || (/^-[a-zA-Z]+$/.test(x) && x.includes("f"))) deny.push(D.addForce());
@@ -813,7 +848,7 @@ function gitRules(c, ctx, deny, commits, an, seq) {
     case "commit-tree":
     case "merge":
     case "tag": {
-      if (g.sub === "commit" && !args.some((x) => ["-h", "--help", "--dry-run"].includes(x))) commits.push({ cwd });
+      if (g.sub === "commit" && !args.some((x) => ["-h", "--help", "--dry-run"].includes(x))) commits.push({ cwd, inRepo: gitTargetsRepo(c, an?.envSets ?? [], ctx) });
       if (!nonQa) break;
       const hasMsg = args.some((x) => /^(-m|--message)(=|$)/.test(x) || (/^-[a-zA-Z]*m/.test(x) && !x.startsWith("--")));
       const hasFile = args.some((x) => /^(-F|--file)(=|$)/.test(x) || /^-F./.test(x));

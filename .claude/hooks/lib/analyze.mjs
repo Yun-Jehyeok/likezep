@@ -277,7 +277,8 @@ function addWrite(out, raw, cwd, via, flags = {}) {
     return;
   }
   for (const abs of expandGlob(toAbs(raw, cwd))) {
-    out.writes.push({ abs, recursive: !!flags.recursive, ignored: flags.ignored ?? !!flags.recursive, via });
+    // noFollow: 경로가 링크(정션·심볼릭 링크)면 링크 자체만 지운다(rm 링크, rmdir 정션) — 대상 쓰기가 아니다
+    out.writes.push({ abs, recursive: !!flags.recursive, ignored: flags.ignored ?? !!flags.recursive, via, noFollow: !!flags.noFollow });
   }
 }
 
@@ -311,6 +312,13 @@ function printfOutput(args) {
   return out;
 }
 
+/** 따옴표 없는 구분자(<<EOF) heredoc 본문에 치환·변수가 있는가(\$는 글자) */
+function heredocDynamic(r) {
+  if (r.op !== "<<" && r.op !== "<<-") return false;
+  if (r.delimQuoted) return false;
+  return /(^|[^\\])(\$[A-Za-z_{(]|`)/.test(r.body ?? "");
+}
+
 /** 파이프 앞 명령이 내보내는 글을 알 수 있으면 그 글(echo/printf/cat 파일/heredoc) */
 function literalOutput(pc, state, lang, depth = 0) {
   if (!pc) return null;
@@ -328,6 +336,7 @@ function literalOutput(pc, state, lang, depth = 0) {
     return `${esc ? unescape(text) : text}${flags.some((f) => f.includes("n")) ? "" : "\n"}`;
   }
   if (["cat", "get-content", "type"].includes(name)) {
+    if (heredoc && heredocDynamic(heredoc)) return null; // 따옴표 없는 구분자 본문의 $(…)·`…`·$VAR는 실행·치환된다: 글 모름
     if (heredoc) return heredoc.op === "<<<" ? heredoc.target ?? "" : heredoc.body ?? "";
     const files = argv.slice(1).filter((a) => !a.startsWith("-"));
     if (!files.length) return null;
@@ -387,10 +396,10 @@ function handleParsed(out, pc, prev, lang, state, depth) {
     const value = expandVars(a.value, state, lang);
     if (!argv.length) {
       state.vars.set(a.name, value);
-      out.envSets.push({ name: a.name, value, via: `${a.name}=` });
+      out.envSets.push({ name: a.name, value, via: `${a.name}=`, cwd: state.cwd });
     } else {
       env[a.name] = value;
-      out.envSets.push({ name: a.name, value, via: `${a.name}=… ${argv[0]}` });
+      out.envSets.push({ name: a.name, value, via: `${a.name}=… ${argv[0]}`, cwd: state.cwd });
     }
   }
 
@@ -399,7 +408,7 @@ function handleParsed(out, pc, prev, lang, state, depth) {
   for (const r of pc.redirects) {
     const op = r.op;
     const fd = r.fd;
-    if (op === "<<" || op === "<<-") stdin = { kind: "heredoc", text: r.body ?? "" };
+    if (op === "<<" || op === "<<-") stdin = { kind: "heredoc", text: r.body ?? "", dynamic: heredocDynamic(r) };
     else if (op === "<<<") stdin = { kind: "herestring", text: r.target ?? "" };
     else if (op === "<" && r.target) {
       const p = wordValue(r.targetTok, state, lang);
@@ -435,21 +444,26 @@ function handleParsed(out, pc, prev, lang, state, depth) {
     const m0 = pc.words[0].raw.match(/^\$env:([A-Za-z_][A-Za-z0-9_]*)(=.*)?$/i);
     if (m0 && (m0[2] != null || argv[1] === "=")) {
       const value = m0[2] != null ? expandVars(pc.words[0].v.slice(pc.words[0].v.indexOf("=") + 1), state, lang) : argv.slice(2).join(" ");
-      out.envSets.push({ name: m0[1], value, via: `$env:${m0[1]} =` });
+      out.envSets.push({ name: m0[1], value, via: `$env:${m0[1]} =`, cwd: state.cwd });
       return;
     }
     // 변수 이름은 펼치기 전 글자로 본다(이미 값이 있는 $m을 다시 대입할 때 값으로 바뀌지 않게)
     const m1 = pc.words[0].raw.match(/^\$([A-Za-z_][A-Za-z0-9_]*)(=.*)?$/);
     if (m1 && (m1[2] != null || argv[1] === "=")) {
       // 오른쪽이 명령이면($null = git push …, $x = Remove-Item …) 그 명령을 분석하고, 변수 값은 모름(SUB)
-      const inline = m1[2] != null ? expandVars(pc.words[0].v.slice(pc.words[0].v.indexOf("=") + 1), state, lang) : null;
-      const rhs = inline != null ? [inline, ...argv.slice(1)].filter((x, i) => i > 0 || x !== "") : argv.slice(2);
-      const rhsTok = inline != null ? null : pc.words[2];
-      const first = rhsTok ? rhsTok.raw : rhs[0] ?? "";
-      const isCommand = rhs.length > 0 && !(rhsTok?.q ?? false) && /^[A-Za-z_&.\\/]/.test(first) && !/^\$/.test(first);
+      // 대입 모양: "$p = v"(세 토큰), "$p= v"(등호가 붙고 값은 다음 토큰), "$p=v"·"$p='v'"(한 토큰)
+      const w0 = pc.words[0];
+      const afterEqRaw = m1[2] != null ? w0.raw.slice(w0.raw.indexOf("=") + 1) : null;
+      const inline = afterEqRaw ? expandVars(w0.v.slice(w0.v.indexOf("=") + 1), state, lang) : null;
+      const valueIdx = m1[2] == null ? 2 : afterEqRaw === "" ? 1 : null;
+      const rhs = valueIdx == null ? [inline, ...argv.slice(1)] : argv.slice(valueIdx);
+      const rhsUnknown = valueIdx == null ? null : unknown.slice(valueIdx);
+      // 값의 첫 글자(원문): 따옴표·$·숫자·괄호로 시작하면 식(문자열 값), 글자로 시작하면 명령
+      const first = valueIdx == null ? afterEqRaw : pc.words[valueIdx]?.raw ?? "";
+      const isCommand = rhs.length > 0 && /^[A-Za-z_&.\\/]/.test(first);
       if (isCommand) {
         state.vars.set(m1[1], SUB);
-        handleArgv(out, rhs, env, stdin, lang, state, depth, inline != null ? null : unknown.slice(2));
+        handleArgv(out, rhs, env, stdin, lang, state, depth, rhsUnknown);
         return;
       }
       state.vars.set(m1[1], rhs.join(" "));
@@ -729,7 +743,7 @@ function handleArgv(out, argvIn, envIn, stdin, lang, state, depth, unknownIn = n
       const eq = x.indexOf("=");
       if (eq > 0) {
         state.vars.set(x.slice(0, eq), x.slice(eq + 1));
-        out.envSets.push({ name: x.slice(0, eq), value: x.slice(eq + 1), via: "export" });
+        out.envSets.push({ name: x.slice(0, eq), value: x.slice(eq + 1), via: "export", cwd: state.cwd });
       }
     }
     return;
@@ -867,11 +881,22 @@ export const KNOWN_GIT = new Set(
 export function splitGit(argv) {
   const configs = [];
   let cwd = null;
+  let gitDir = null;
+  let workTree = null;
   let k = 1;
   while (k < argv.length) {
     const x = argv[k];
-    if (x === "-C") {
-      cwd = cwd ? path.join(cwd, argv[k + 1] ?? "") : argv[k + 1];
+    const eqv = x.match(/^--(git-dir|work-tree)=(.*)$/s);
+    if (eqv) {
+      if (eqv[1] === "git-dir") gitDir = eqv[2];
+      else workTree = eqv[2];
+      k += 1;
+    } else if (x === "--git-dir" || x === "--work-tree") {
+      if (x === "--git-dir") gitDir = argv[k + 1] ?? "";
+      else workTree = argv[k + 1] ?? "";
+      k += 2;
+    } else if (x === "-C") {
+      cwd = cwd && !isAbsLike(argv[k + 1] ?? "") ? path.join(cwd, argv[k + 1] ?? "") : argv[k + 1];
       k += 2;
     } else if (x === "-c") {
       configs.push(argv[k + 1] ?? "");
@@ -882,13 +907,13 @@ export function splitGit(argv) {
     } else if (x === "--config-env") {
       configs.push(argv[k + 1] ?? "");
       k += 2;
-    } else if (["--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--list-cmds"].includes(x)) {
+    } else if (["--namespace", "--exec-path", "--super-prefix", "--list-cmds"].includes(x)) {
       k += 2;
     } else if (x.startsWith("-")) {
       k += 1;
     } else break;
   }
-  return { cwd, configs, sub: argv[k] ?? null, subIndex: k, args: argv.slice(k + 1) };
+  return { cwd, gitDir, workTree, configs, sub: argv[k] ?? null, subIndex: k, args: argv.slice(k + 1) };
 }
 
 /** 옵션 파싱 도우미: 값을 받는 옵션 목록을 받아 {opts: Map, pos: []} */
@@ -1145,7 +1170,8 @@ function commandWrites(out, a, name, lang, cwd, stdin) {
         return;
       case "rd":
       case "rmdir":
-        for (const f of pos) addWrite(out, f, cwd, name, { recursive: true });
+        // /s 없는 rmdir은 빈 폴더나 정션 자체만 지운다
+        for (const f of pos) addWrite(out, f, cwd, name, rec ? { recursive: true } : { noFollow: true });
         return;
       case "copy":
       case "xcopy":
@@ -1188,7 +1214,9 @@ function commandWrites(out, a, name, lang, cwd, stdin) {
       }[name] ?? [];
       const p = parseOpts(args, valueOpts);
       const rec = name === "rm" && (p.opts.has("-r") || p.opts.has("-R") || p.opts.has("--recursive"));
-      for (const f of [...p.pos, ...p.after]) addWrite(out, f, cwd, name, { recursive: rec || name === "rmdir" });
+      // rm(-r 없음)·unlink·rmdir은 링크면 링크 자체만 지운다
+      const linkSelf = (name === "rm" && !rec) || name === "unlink" || name === "rmdir";
+      for (const f of [...p.pos, ...p.after]) addWrite(out, f, cwd, name, { recursive: rec || name === "rmdir", noFollow: linkSelf });
       return;
     }
     case "chmod":

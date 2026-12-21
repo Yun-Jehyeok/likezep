@@ -71,7 +71,15 @@ export async function makeFixture() {
   const home = tmpDir("home");
   fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
   const scratch = tmpDir("scratch");
-  return { dir: r.dir, master: m.dir, home, scratch, env, qa, hardlink, symlink };
+  // 스크래치 → 저장소 정션(이름 jx: 인수 테스트가 따로 jr을 만든다)
+  let junction = false;
+  try {
+    fs.symlinkSync(r.dir, path.join(scratch, "jx"), "junction");
+    junction = true;
+  } catch {
+    /* 정션·디렉터리 링크를 못 만드는 파일 시스템 */
+  }
+  return { dir: r.dir, master: m.dir, home, scratch, env, qa, hardlink, symlink, junction };
 }
 
 const fill = (s, fx) =>
@@ -432,5 +440,19 @@ export const CASES = [
   sh("HN-10", "reset 뒤 --amend 메시지 유지", "git reset --soft HEAD~1 && git commit --amend --no-edit", "deny", "acceptance-trailer", DEV),
   sh("HN-10", "-am 묶음 옵션 메시지에 치환", "git commit -am \"$(git log -1 --format=%B {QA})\"", "deny", "acceptance-trailer", DEV),
   ps("HN-10", "오탐: PS 글자 그대로 변수 메시지", "$m = 'feat: #57 x'; git commit -m $m", "allow", undefined, DEV),
+  // ── qa 2차 반려 수정(2026-12-21): 저장소 판정(정션·GIT_DIR), 링크 추적, 정션 자체 제거 ──
+  sh("HN-06", "정션으로 들어간 저장소 git add -A", "cd {SCRATCH}/jx && git add -A", "deny", "git-add-all", { needs: "junction" }),
+  sh("HN-06", "GIT_WORK_TREE가 저장소인 git add -A", "GIT_WORK_TREE={ROOT} git -C {SCRATCH} add -A", "deny", "git-add-all"),
+  sh("HN-10", "GIT_DIR 값을 모르면 저장소로 보고 GIT_CONFIG_GLOBAL 막음", "GIT_CONFIG_GLOBAL=/dev/null GIT_DIR=$X git commit -m x", "deny", "git-env-bypass", DEV),
+  sh("HN-10", "오탐: cd한 폴더 기준 상대 GIT_CONFIG_GLOBAL(임시 저장소)", "mkdir -p {SCRATCH}/g/w && cd {SCRATCH}/g/w && GIT_CONFIG_GLOBAL=../x.cfg git status", "allow", undefined, QA),
+  sh("HN-08", "mklink /J로 만든 정션 아래 .env 쓰기", "cmd /c \"mklink /J {SCRATCH}/j9 {ROOT}/apps/server\" && echo X=1 > {SCRATCH}/j9/.env", "deny", "env-file"),
+  sh("HN-08", "같은 명령의 디렉터리 링크 아래 기존 마이그레이션 쓰기", `ln -s {ROOT}/apps/server/prisma {SCRATCH}/l6 && echo x >> {SCRATCH}/l6/migrations/20260101000000_init/migration.sql`, "deny", "existing-migration"),
+  role("HN-09", "developer", "같은 명령의 디렉터리 링크 아래 인수 테스트 쓰기", "Bash", "ln -s {ROOT}/tests {SCRATCH}/l5 && echo x > {SCRATCH}/l5/acceptance/1-x.test.ts", "deny"),
+  role("HN-09", "qa", "허용: 정션 자체 제거(cmd /c rmdir)", "Bash", "cmd /c rmdir {SCRATCH}/jx", "allow", { needs: "junction" }),
+  role("HN-09", "qa", "허용: 정션 자체 제거(rm 링크)", "Bash", "rm {SCRATCH}/jx", "allow", { needs: "junction" }),
+  role("HN-09", "qa", "정션 재귀 삭제(rmdir /s)는 대상까지 지우므로 막음", "Bash", "cmd /c rmdir /s /q {SCRATCH}/jx", "deny", { needs: "junction" }),
+  ps("HN-10", "오탐: PS 한 토큰 대입 문자열 메시지", "$m='feat: #57 x'; git commit -m $m", "allow", undefined, DEV),
+  sh("HN-10", "오탐: 따옴표 없는 heredoc이라도 치환이 없으면 허용", "git commit -m \"$(cat <<EOF\nfeat: #57 x\nEOF\n)\"", "allow", undefined, DEV),
+  sh("HN-10", "따옴표 없는 heredoc 본문의 백틱 치환", "git commit -F - <<EOF\nfeat: `git log -1 --format=%B {QA}`\nEOF", "deny", "acceptance-trailer", DEV),
   sh("HN-10", "오탐: qa는 표준 입력 메시지도 허용", "git log -1 --format=%B {QA} | git commit -F -", "allow", undefined, { ...QA, check: CHECK_NEEDS_QA_ENV }),
 ];

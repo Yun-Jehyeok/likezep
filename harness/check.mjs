@@ -6,7 +6,7 @@
 // 환경변수
 //   HARNESS_BASE_REF     기준 브랜치(기본: origin/master와 master 중 최근 merge-base)
 //   SHADOW_DATABASE_URL  스키마-마이그레이션 shadow DB 비교용 로컬 전용 DB(없으면 그 비교만 건너뜀)
-//   HARNESS_PRECOMMIT_QA 커밋 전 훅(.claude/hooks/guard-shell.mjs)이 qa 커밋 직전에만 준다. 인수 테스트 보호 센서가
+//   HARNESS_PRECOMMIT_QA 커밋 전 훅(.claude/hooks/pre-bash.mjs)이 qa 커밋 직전에만 준다. 인수 테스트 보호 센서가
 //                        커밋하지 않은 보호 경로 변경을 보지 않는다(곧 qa 커밋에 들어갈 변경).
 import { spawn } from "node:child_process";
 import fs from "node:fs";

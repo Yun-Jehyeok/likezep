@@ -54,7 +54,8 @@ export function shellHook(input, env = process.env) {
   const deny = [...res.deny, ...(decision?.deny ?? [])];
   if (deny.length) return denyResult(hook, deny);
 
-  if (res.commits.some((c) => c.cwd && relIn(c.cwd, ctx.root) != null)) {
+  // 정션·GIT_DIR 등으로 이 저장소를 대상으로 하는 커밋도 검사한다(rules.gitTargetsRepo)
+  if (res.commits.some((c) => c.inRepo)) {
     const r = runCheck(ctx);
     if (!r.ok) {
       const tail = r.output.split(/\r?\n/).filter(Boolean).slice(-40).join("\n");
