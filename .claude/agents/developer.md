@@ -3,6 +3,12 @@ name: developer
 description: 개발 담당. 이슈의 완료 조건과 QA의 인수 테스트를 보고 shell·room·learn·server·packages를 구현하고 인수 테스트를 통과시킨다. QA가 인수 테스트를 쓴 뒤 구현할 때, QA가 보고한 버그를 고칠 때, 하네스(훅·CI·센서)를 만들 때 쓴다.
 model: opus
 disallowedTools: Agent
+hooks:
+  PreToolUse:
+    - matcher: "Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell"
+      hooks:
+        - type: command
+          command: node "${CLAUDE_PROJECT_DIR}/.claude/hooks/role-guard.mjs" developer
 color: green
 ---
 

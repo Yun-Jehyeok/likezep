@@ -196,6 +196,74 @@ describe("인수 테스트 보호 센서", { concurrency: true }, () => {
     assert.match(res.summary, /얕은 clone/);
   });
 
+  test("HN-11 developer가 인수 테스트를 고친 뒤 qa 커밋이 이어져도 실패", async () => {
+    const r = await setup();
+    r.write(T, "v1\n");
+    await r.commit(qaMessage("test: 인수 테스트"));
+    r.write(T, "v2 약하게\n");
+    await r.commit("fix: 테스트 손봄");
+    const devSha = await r.head();
+    r.write(T2, "flow\n");
+    await r.commit(qaMessage("test: 인수 테스트 보강"));
+    const res = await check(r);
+    assert.equal(res.status, "fail", show(res));
+    assert.ok(res.details.some((d) => d.includes(devSha.slice(0, 7)) && d.includes(`M ${T}`)), show(res));
+    assert.ok(!res.details.some((d) => d.includes(T2)), show(res));
+  });
+
+  test("HN-11 qa 아닌 커밋이 추가한 인수 테스트를 뒤 qa 커밋이 고쳐도 실패", async () => {
+    const r = await setup();
+    r.write(T, "developer가 씀\n");
+    await r.commit("test: qa 아님");
+    r.write(T, "qa가 다듬음\n");
+    await r.commit(qaMessage("test: 인수 테스트"));
+    const res = await check(r);
+    assert.equal(res.status, "fail", show(res));
+    assert.ok(res.details.some((d) => d.includes(`A ${T}`)), show(res));
+  });
+
+  test("HN-11 qa 커밋 사이사이 보호 경로 밖 변경과 master merge가 섞여도 통과", async () => {
+    const r = await setup();
+    r.write(T, "v1\n");
+    await r.commit(qaMessage("test: 인수 테스트"));
+    r.write("app.ts", "export const a = 2;\n");
+    await r.commit("feat: 구현");
+    await r.git("checkout", "-q", "master");
+    r.write("tests/acceptance/9-other.test.ts", "master 쪽\n");
+    await r.commit("test: 다른 이슈 (트레일러 없음)");
+    await r.git("checkout", "-q", "feat");
+    await r.git("merge", "-q", "--no-edit", "master");
+    r.write(T, "v2\n");
+    await r.commit(qaMessage("test: 인수 테스트 보강"));
+    r.write("app.ts", "export const a = 3;\n");
+    await r.commit("fix: 구현 수정");
+    const res = await check(r);
+    assert.equal(res.status, "pass", show(res));
+    assert.match(res.summary, /qa 커밋 2개/);
+  });
+
+  test("HN-11 qa 커밋 직전 검사(HARNESS_PRECOMMIT_QA=1)는 스테이징한 인수 테스트를 실패로 치지 않는다", async () => {
+    const r = await setup();
+    r.write(T, "v1\n");
+    await r.git("add", T);
+    const env = { ...r.env, HARNESS_PRECOMMIT_QA: "1" };
+    const res = await checkAcceptanceGuard({ cwd: r.dir, env });
+    assert.equal(res.status, "pass", show(res));
+    assert.match(res.summary, /커밋하지 않은 변경은 보지 않음/);
+    assert.equal((await check(r)).status, "fail", "환경변수가 없으면 그대로 실패");
+  });
+
+  test("HN-11 qa 커밋 직전 검사여도 이미 커밋된 qa 아닌 변경은 실패", async () => {
+    const r = await setup();
+    r.write(OLD, "developer가 고침\n");
+    await r.commit("fix: 기존 테스트 수정");
+    r.write(T, "v1\n");
+    await r.git("add", T);
+    const res = await checkAcceptanceGuard({ cwd: r.dir, env: { ...r.env, HARNESS_PRECOMMIT_QA: "1" } });
+    assert.equal(res.status, "fail", show(res));
+    assert.ok(res.details.some((d) => d.includes(`M ${OLD}`)), show(res));
+  });
+
   test("기준 브랜치가 없으면 건너뛴 이유를 낸다", async () => {
     const r = await setup();
     const res = await checkAcceptanceGuard({ cwd: r.dir, env: r.env, baseRefs: ["no-such-branch"] });

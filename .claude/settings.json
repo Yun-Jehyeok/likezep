@@ -16,31 +16,41 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|PowerShell",
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/pre-bash.mjs"
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-bash.mjs\"",
+            "timeout": 600
           }
         ]
       },
       {
-        "matcher": "Edit|Write",
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/pre-edit.mjs"
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-edit.mjs\""
+          }
+        ]
+      },
+      {
+        "matcher": "WebFetch|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pre-web.mjs\""
           }
         ]
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "Edit|Write",
+        "matcher": "Edit|Write|MultiEdit",
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/post-edit.mjs"
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/post-edit.mjs\""
           }
         ]
       }
