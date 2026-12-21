@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { checkAcceptanceGuard } from "./sensors/acceptance-guard.mjs";
 import { checkReqTrace } from "./sensors/req-trace.mjs";
 import { checkSchemaMigrations } from "./sensors/schema-migrations.mjs";
+import { checkMigrationGuard } from "./sensors/migration-guard.mjs";
 import { checkSchemaDocs } from "./sensors/schema-docs.mjs";
 import { fail, statusLine } from "./lib/result.mjs";
 
@@ -25,6 +26,7 @@ const TEST_DIR = path.join(HARNESS_DIR, "test");
 const sensors = [
   { name: "인수 테스트 보호", run: () => checkAcceptanceGuard({ cwd: ROOT }) },
   { name: "요구사항 추적", run: () => checkReqTrace({ cwd: ROOT }) },
+  { name: "기존 마이그레이션 보호", run: () => checkMigrationGuard({ cwd: ROOT }) },
   { name: "스키마 드리프트(마이그레이션)", run: () => checkSchemaMigrations({ cwd: ROOT }) },
   { name: "스키마 드리프트(문서)", run: () => checkSchemaDocs({ cwd: ROOT }) },
 ];
