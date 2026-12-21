@@ -2,8 +2,10 @@
     "files": [],
     "references": [
         { "path": "packages/shared" },
+        { "path": "packages/ui" },
         { "path": "apps/server" },
-        { "path": "apps/client" },
-        { "path": "packages/ui" }
+        { "path": "apps/room" },
+        { "path": "apps/learn" },
+        { "path": "apps/shell" }
     ]
 }
