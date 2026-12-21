@@ -1,42 +1,179 @@
 name: CI
 
+# 하네스 3단계-2(#58): CI가 최종 보증이다(훅은 1차 방어). 근거 docs/decisions.md 2026-11-23 결정 3·5.
+# - 액션은 커밋 SHA로 고정한다(태그는 주석). 올릴 때는 태그의 커밋을 확인해 SHA와 주석을 함께 바꾼다.
+# - 이 파일을 바꾸는 PR에는 `harness` 라벨이 필요하다(harness-label.yml).
+
 on:
   pull_request:
   push:
     branches: [master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      # 스키마 드리프트 센서의 shadow DB 전용(CI 안에서만 쓰고 버린다). Prisma가 비우고 다시 쓴다.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: harness
+          POSTGRES_PASSWORD: harness
+          POSTGRES_DB: likezep_shadow
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U harness -d likezep_shadow"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      # 전체 이력: 센서가 기준 브랜치와의 merge-base 뒤 커밋을 본다(얕은 clone이면 "건너뜀")
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with: { version: 9 }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22, cache: pnpm }
-      - run: pnpm install --frozen-lockfile
+      - name: 의존성 설치
+        id: install
+        run: pnpm install --frozen-lockfile
       # typecheck는 shared/ui의 .d.ts와 prisma client의 생성된 타입을 요구
-      - run: pnpm --filter @mentoring/shared build
-      - run: pnpm --filter @mentoring/ui build
-      - run: pnpm --filter @mentoring/server exec prisma generate
-      - run: pnpm check
+      - name: 공유 패키지 빌드·prisma generate
+        id: prepare
+        run: |
+          pnpm --filter @mentoring/shared build
+          pnpm --filter @mentoring/ui build
+          pnpm --filter @mentoring/server exec prisma generate
 
-  # E2E는 실 서버(like-zep.shop 또는 PLAYWRIGHT_BASE_URL)에 접속하는 통합 테스트.
-  # 매 PR/push 때 돌면 프로덕션을 두드리게 되므로 수동 트리거(workflow_dispatch)로만 실행.
-  # 사용: Actions 탭 → CI → Run workflow
+      # 아래 검사는 앞 검사가 실패해도 이어서 돈다(실패를 한 번에 모두 본다). 전제 단계가 실패했으면 건너뛴다.
+      # pnpm check와 같은 순서: typecheck → lint → depcruise → 하네스. 여기에 단위·인수(vitest) 테스트를 더한다.
+      - name: 타입 검사
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: pnpm -r typecheck
+      - name: 린트
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm lint
+      - name: 구조 검사(depcruise)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: pnpm depcruise
+      - name: 단위 테스트
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: pnpm test
+      - name: 인수 테스트(vitest)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: pnpm test:acceptance
+
+      # 하네스 검사는 앞 단계 결과와 관계없이 끝까지 돈다(취소만 아니면).
+      - name: shadow DB 준비(센서 자체 테스트용 DB 하나 더)
+        if: ${{ !cancelled() }}
+        env:
+          PGPASSWORD: harness
+        run: psql -h localhost -U harness -d likezep_shadow -v ON_ERROR_STOP=1 -c "CREATE DATABASE likezep_shadow_selftest"
+      - name: 하네스 검사(센서·훅 단위 테스트)
+        if: ${{ !cancelled() }}
+        env:
+          # PR: PR의 기준 브랜치와 비교한다. push(master): 기본값(origin/master)이라 HEAD = merge-base가 되어
+          # 브랜치 범위 검사(인수 테스트 보호·기존 마이그레이션 보호·변경 판정)는 볼 커밋이 없다 — 게이트는 PR이다.
+          HARNESS_BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+          SHADOW_DATABASE_URL: postgresql://harness:harness@localhost:5432/likezep_shadow
+          HARNESS_TEST_SHADOW_DATABASE_URL: postgresql://harness:harness@localhost:5432/likezep_shadow_selftest
+        # package.json 스크립트가 아니라 직접 실행한다(스크립트 이름만 바꿔 검사를 비우는 일을 막는다)
+        run: node harness/check.mjs
+
+  # 사용자 흐름 인수 테스트(Playwright, tests/acceptance/e2e/)를 CI 안의 로컬 스택에서 돌린다(#58 HN-16).
+  # 운영 주소로는 요청하지 않는다: 대상은 이 러너의 localhost뿐이고, fixtures.ts의 네트워크 가드가
+  # 로컬 밖 요청을 막고 실패시킨다(테스트마다 [network-guard] 줄로 호스트별 요청 수를 출력).
+  # 아래 환경변수는 모두 CI 전용 테스트 값이다(비밀값 아님). 수동 실행: Actions → CI → Run workflow
   e2e:
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch'
     needs: check
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dev
+          POSTGRES_PASSWORD: dev
+          POSTGRES_DB: mentoring
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U dev -d mentoring"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      # 서버 (apps/server/src/config.ts). .env 파일 없이 프로세스 환경변수로만 준다
+      DATABASE_URL: postgresql://dev:dev@localhost:5432/mentoring
+      PORT: "2567"
+      NODE_ENV: development
+      JWT_SECRET: ci-e2e-only-not-a-secret
+      E2E_ENABLED: "true"
+      # 클라이언트(Vite는 VITE_* 프로세스 환경변수를 읽는다)
+      VITE_API_URL: http://localhost:2567
+      VITE_GOOGLE_CLIENT_ID: ci-e2e.apps.googleusercontent.com
+      # Playwright 대상(fixtures.ts가 localhost만 허용)
+      BASE_URL: http://localhost:5173
+      API_URL: http://localhost:2567
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with: { version: 9 }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22, cache: pnpm }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @mentoring/shared build
-      - run: pnpm --filter @mentoring/server exec prisma generate
+      - name: 공유 패키지 빌드·prisma generate
+        run: |
+          pnpm --filter @mentoring/shared build
+          pnpm --filter @mentoring/ui build
+          pnpm --filter @mentoring/server exec prisma generate
+      - name: DB 마이그레이션·seed
+        run: |
+          pnpm --filter @mentoring/server exec prisma migrate deploy
+          pnpm db:seed
       - run: pnpm exec playwright install --with-deps chromium
-      - run: pnpm test:e2e
+
+      - name: 로컬 스택 기동(server 2567 · shell 5173 · room 5174 · learn 5175)
+        id: stack
+        run: |
+          mkdir -p e2e-logs
+          # 서버: dev 스크립트(tsx watch --env-file=.env)는 .env 파일을 요구하므로 같은 진입점을 직접 띄운다
+          nohup pnpm --filter @mentoring/server exec tsx src/index.ts > e2e-logs/server.log 2>&1 &
+          nohup pnpm --parallel --filter shell --filter @mentoring/room --filter learn dev > e2e-logs/web.log 2>&1 &
+          wait_for() {
+            for _ in $(seq 1 90); do
+              if curl -fs -o /dev/null "$1"; then echo "준비됨: $1"; return 0; fi
+              sleep 2
+            done
+            echo "::error::기동 대기 시간 초과: $1"; return 1
+          }
+          wait_for http://localhost:2567/health
+          wait_for http://localhost:5174/remoteEntry.js
+          wait_for http://localhost:5175/remoteEntry.js
+          wait_for http://localhost:5173/
+
+      # #56(ws-disconnect)은 shell을 가짜 로컬 Sentry DSN으로 띄워야 해서 따로 돌린다(아래 단계).
+      # 나머지 spec은 DSN 없는 지금의 로컬 개발 조건 그대로. 새 spec은 자동으로 여기에 들어온다.
+      - name: 인수 테스트(Playwright) — #56 제외
+        run: pnpm test:acceptance-e2e '^(?!.*56-ws-disconnect).*'
+
+      # spec 상단 주석의 전제: VITE_SENTRY_DSN=http://e2epublickey@localhost:59999/1 (가짜·로컬).
+      # envelope는 테스트의 route가 받아 응답하므로 59999로 실제 요청이 나가지 않는다.
+      # shell만 5183에 하나 더 띄운다(room·learn·server는 위 스택을 같이 쓴다). 위 단계가 끝난 뒤 띄워
+      # 두 shell이 Vite 의존성 캐시를 동시에 만들지 않게 한다.
+      - name: 인수 테스트(Playwright) — #56 (shell 5183, 가짜 Sentry DSN)
+        if: ${{ !cancelled() && steps.stack.outcome == 'success' }}
+        env:
+          VITE_SENTRY_DSN: http://e2epublickey@localhost:59999/1
+          BASE_URL: http://localhost:5183
+        run: |
+          nohup pnpm --filter shell exec vite --port 5183 --strictPort > e2e-logs/shell-sentry.log 2>&1 &
+          for _ in $(seq 1 90); do curl -fs -o /dev/null http://localhost:5183/ && break; sleep 2; done
+          pnpm test:acceptance-e2e 56-ws-disconnect
+
+      - name: 로컬 스택 로그(실패 시)
+        if: ${{ failure() }}
+        run: |
+          for f in e2e-logs/*.log; do echo "===== $f (마지막 200줄)"; tail -n 200 "$f"; done
