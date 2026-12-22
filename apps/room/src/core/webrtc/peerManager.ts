@@ -25,6 +25,7 @@
  * setRemoteDescription() 직후 flushCandidateQueue()로 한꺼번에 적용한다.
  */
 import { setPeer, getPeer, registerStatsInterval } from "./cleanup.js";
+import { authHeader } from "../api/authHeader.js";
 
 /** remoteDescription 설정 전 도착한 ICE candidate를 임시 보관하는 큐 */
 const iceCandidateQueue = new Map<string, RTCIceCandidateInit[]>();
@@ -83,7 +84,7 @@ function startStatsCollection(peerId: string, pc: RTCPeerConnection): void {
       // 서버에 지표 전송 (실패해도 무시 — 모니터링 데이터는 best-effort)
       fetch(`${API_URL}/api/internal/webrtc-stats`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeader() },
         body: JSON.stringify({
           peerId, packetsLost, packetsSent, lossRate,
           jitter: jitter * 1000, roundTripTime, availableBitrate, iceType,

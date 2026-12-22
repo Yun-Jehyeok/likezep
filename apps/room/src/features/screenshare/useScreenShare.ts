@@ -42,11 +42,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { Device } from "mediasoup-client";
 import type { Room } from "colyseus.js";
 import type { ScreenShareBroadcastPayload, ScreenShareStoppedPayload } from "@mentoring/shared";
-
-const SERVER_HTTP_URL =
-  ((import.meta as any).env?.VITE_SERVER_URL as string | undefined)
-    ?.replace("ws://", "http://")
-    ?.replace("wss://", "https://") ?? "http://localhost:2567";
+import { msGet, msPost, requestTransportClose } from "./msApi.js";
 
 export interface ScreenShareEntry {
   stream: MediaStream;
@@ -75,12 +71,25 @@ export function useScreenShare(room: Room | null, myName: string) {
   async function getDevice(roomId: string): Promise<Device> {
     if (deviceRef.current?.loaded) return deviceRef.current;
     const device = new Device();
-    const res = await fetch(`${SERVER_HTTP_URL}/ms/rtp-capabilities/${roomId}`);
-    const { rtpCapabilities } = await res.json();
+    const { rtpCapabilities } = await msGet(`/ms/rtp-capabilities/${roomId}`);
     // Device가 지원하는 코덱을 서버 라우터 능력에 맞게 설정
     await device.load({ routerRtpCapabilities: rtpCapabilities });
     deviceRef.current = device;
     return device;
+  }
+
+  /** 내 공유에 쓴 producer·transport·화면 캡처를 정리한다 (공유 종료, 시작 실패) */
+  function releaseShare() {
+    producerRef.current?.close();
+    if (sendTransportRef.current) {
+      sendTransportRef.current.close();
+      requestTransportClose(sendTransportRef.current.id);
+    }
+    producerRef.current = null;
+    sendTransportRef.current = null;
+    // 로컬 track을 stop해야 브라우저 상단 "공유 중" 인디케이터가 사라진다
+    localStreamRef.current?.getTracks().forEach((t) => t.stop());
+    localStreamRef.current = null;
   }
 
   /**
@@ -92,27 +101,24 @@ export function useScreenShare(room: Room | null, myName: string) {
 
     // 다른 사람이 화면공유를 시작했을 때 → consume(수신)을 설정한다
     room.onMessage<ScreenShareBroadcastPayload>("screenshare-started", async ({ producerId, presenterId, presenterName }) => {
+      let openedTransport: any = null;
       try {
         const device = await getDevice(room.roomId);
 
-        // 수신용 transport 생성
-        const transportRes = await fetch(`${SERVER_HTTP_URL}/ms/transport/create`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ roomId: room.roomId, direction: "recv" }),
+        // 수신용 transport 생성. 서버가 연결을 룸 세션과 묶을 수 있게 sessionId를 함께 보낸다
+        const transportParams = await msPost("/ms/transport/create", {
+          roomId: room.roomId,
+          sessionId: room.sessionId,
+          direction: "recv",
         });
-        const transportParams = await transportRes.json();
 
         const recvTransport = device.createRecvTransport(transportParams);
+        openedTransport = recvTransport;
 
         // DTLS 핸드셰이크: mediasoup 서버와 암호화 채널을 수립
         recvTransport.on("connect", async ({ dtlsParameters }: any, callback: () => void, errback: (e: Error) => void) => {
           try {
-            await fetch(`${SERVER_HTTP_URL}/ms/transport/connect`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ transportId: recvTransport.id, dtlsParameters }),
-            });
+            await msPost("/ms/transport/connect", { transportId: recvTransport.id, dtlsParameters });
             callback();
           } catch (e) {
             errback(e as Error);
@@ -120,21 +126,12 @@ export function useScreenShare(room: Room | null, myName: string) {
         });
 
         // 발표자의 producer를 consume — 서버가 포워딩할 미디어 스트림을 요청
-        const consumeRes = await fetch(`${SERVER_HTTP_URL}/ms/consume`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            roomId: room.roomId,
-            transportId: recvTransport.id,
-            producerId,
-            rtpCapabilities: device.rtpCapabilities,  // 내가 디코딩 가능한 코덱 목록
-          }),
+        const consumeParams = await msPost("/ms/consume", {
+          roomId: room.roomId,
+          transportId: recvTransport.id,
+          producerId,
+          rtpCapabilities: device.rtpCapabilities,  // 내가 디코딩 가능한 코덱 목록
         });
-        const consumeParams = await consumeRes.json();
-        if (consumeParams.error) {
-          console.error("[screenshare] consume error:", consumeParams.error);
-          return;
-        }
 
         const consumer = await recvTransport.consume(consumeParams);
         // mediasoup consumer는 초기에 paused 상태 — resume()을 호출해야 스트림이 흐른다
@@ -152,6 +149,11 @@ export function useScreenShare(room: Room | null, myName: string) {
         });
       } catch (e) {
         console.error("[screenshare] consume failed:", e);
+        // 만들다 만 연결을 남기지 않는다
+        if (openedTransport) {
+          openedTransport.close();
+          requestTransportClose(openedTransport.id);
+        }
       }
     });
 
@@ -161,6 +163,7 @@ export function useScreenShare(room: Room | null, myName: string) {
       if (entry) {
         entry.consumer.close();
         entry.recvTransport.close();
+        requestTransportClose(entry.recvTransport.id);
         consumersRef.current.delete(presenterId);
       }
       setScreenShares((prev) => {
@@ -187,12 +190,11 @@ export function useScreenShare(room: Room | null, myName: string) {
 
       const device = await getDevice(room.roomId);
 
-      const transportRes = await fetch(`${SERVER_HTTP_URL}/ms/transport/create`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ roomId: room.roomId, direction: "send" }),
+      const transportParams = await msPost("/ms/transport/create", {
+        roomId: room.roomId,
+        sessionId: room.sessionId,
+        direction: "send",
       });
-      const transportParams = await transportRes.json();
 
       const sendTransport = device.createSendTransport(transportParams);
       sendTransportRef.current = sendTransport;
@@ -200,11 +202,7 @@ export function useScreenShare(room: Room | null, myName: string) {
       // DTLS 핸드셰이크
       sendTransport.on("connect", async ({ dtlsParameters }: any, callback: () => void, errback: (e: Error) => void) => {
         try {
-          await fetch(`${SERVER_HTTP_URL}/ms/transport/connect`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ transportId: sendTransport.id, dtlsParameters }),
-          });
+          await msPost("/ms/transport/connect", { transportId: sendTransport.id, dtlsParameters });
           callback();
         } catch (e) {
           errback(e as Error);
@@ -214,12 +212,7 @@ export function useScreenShare(room: Room | null, myName: string) {
       // produce 이벤트: sendTransport.produce() 내부에서 서버에 producer 등록을 요청
       sendTransport.on("produce", async ({ kind, rtpParameters }: any, callback: (p: { id: string }) => void, errback: (e: Error) => void) => {
         try {
-          const res = await fetch(`${SERVER_HTTP_URL}/ms/produce`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ transportId: sendTransport.id, kind, rtpParameters }),
-          });
-          const { id } = await res.json();
+          const { id } = await msPost("/ms/produce", { transportId: sendTransport.id, kind, rtpParameters });
           callback({ id });  // id를 돌려줘야 produce()가 완료된다
         } catch (e) {
           errback(e as Error);
@@ -248,18 +241,13 @@ export function useScreenShare(room: Room | null, myName: string) {
       track.onended = () => stopShare();
     } catch (e) {
       console.error("[screenshare] startShare failed:", e);
+      releaseShare();
     }
   }, [room, myName]);
 
   /** 화면공유 종료: producer/transport를 닫고, 로컬 스트림 track을 stop하고, 서버에 알린다 */
   const stopShare = useCallback(() => {
-    producerRef.current?.close();
-    sendTransportRef.current?.close();
-    producerRef.current = null;
-    sendTransportRef.current = null;
-    // 로컬 track을 stop해야 브라우저 상단 "공유 중" 인디케이터가 사라진다
-    localStreamRef.current?.getTracks().forEach((t) => t.stop());
-    localStreamRef.current = null;
+    releaseShare();
     // 자기 자신을 리스트에서 제거
     if (room) {
       setScreenShares((prev) => {
