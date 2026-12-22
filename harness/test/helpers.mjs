@@ -24,7 +24,11 @@ export function isolatedEnv(extra = {}) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (k.startsWith("GIT_")) continue;
-    if (["HARNESS_BASE_REF", "SHADOW_DATABASE_URL", "DATABASE_URL"].includes(k)) continue;
+    // 하네스 환경변수(HARNESS_BASE_REF, 커밋 전 훅이 주는 HARNESS_PRECOMMIT_QA, HARNESS_HOOK_CHECK_CMD 등)는 전부 뺀다.
+    // 바깥(qa 커밋 전 pnpm check)에 있으면 임시 저장소 판정이 달라진다(#58: HARNESS_PRECOMMIT_QA로 qa 커밋이 막힘).
+    // 자체 테스트가 일부러 읽는 HARNESS_TEST_*는 테스트가 process.env에서 직접 읽는다.
+    if (k.startsWith("HARNESS_")) continue;
+    if (["SHADOW_DATABASE_URL", "DATABASE_URL"].includes(k)) continue;
     env[k] = v;
   }
   const emptyConfig = path.join(tmpDir("cfg"), "gitconfig");
