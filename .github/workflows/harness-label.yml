@@ -4,15 +4,18 @@ name: Harness label
 # 하네스 파일을 바꾼 PR에 `harness` 라벨이 없으면 실패한다. 라벨은 팀장이 내용을 보고 붙이고,
 # merge 직전에 라벨 이후 바뀐 하네스 파일을 다시 본다.
 #
-# 보안 (pull_request_target은 base 저장소 권한으로 돈다):
-# - 이 워크플로는 base 브랜치에 있는 파일로 돈다. PR이 이 파일을 고쳐도 그 PR의 검사에는 적용되지 않는다.
+# 이벤트는 pull_request다. pull_request_target은 GitHub가 공개 저장소에서 기본으로 막아 시작하지 못한다(2026-12).
+#
+# 보안:
+# - 이 워크플로는 PR에 든 파일로 돈다. PR이 이 파일을 고치면 그 PR의 검사가 바뀐다.
+#   그래서 이 검사는 표시용이다. .github/를 바꾼 PR은 검사 결과와 상관없이 merge 전에 내용을 직접 본다.
 # - PR 코드는 checkout·실행하지 않는다(checkout 단계가 없다). 변경 파일 목록과 라벨은 API로 읽기만 한다.
 # - 권한은 읽기만. 비밀값을 쓰지 않는다.
 # - ${{ }} 보간은 run 스크립트에 넣지 않고 env로 넘긴다. PR이 정하는 값(파일 이름)은 줄마다 앞에 글자를 붙여
 #   출력해 워크플로 명령(::…)으로 읽히지 않게 한다.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, edited, labeled, unlabeled, ready_for_review]
 
 permissions:
