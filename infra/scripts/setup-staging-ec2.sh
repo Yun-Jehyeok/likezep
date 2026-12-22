@@ -165,7 +165,8 @@ M6. certbot 인증서 발급 (api-staging.like-zep.shop 대상, DNS 전파 후)
 
 M7. nginx 설정 배포
     sudo cp infra/nginx/api-staging.like-zep.shop.conf /etc/nginx/sites-available/
-    sudo ln -s /etc/nginx/sites-available/api-staging.like-zep.shop /etc/nginx/sites-enabled/
+    sudo ln -s /etc/nginx/sites-available/api-staging.like-zep.shop.conf /etc/nginx/sites-enabled/
+    sudo cp infra/nginx/conf.d/likezep-gzip.conf /etc/nginx/conf.d/   # API 응답 압축
     sudo nginx -t && sudo systemctl reload nginx
 
 M8. Google Cloud Console — JavaScript origins에 https://staging.like-zep.shop 추가
