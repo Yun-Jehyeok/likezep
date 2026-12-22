@@ -16,6 +16,8 @@
  * 세션당 한 번만 가져와도 되므로 모듈 레벨에서 캐싱한다.
  */
 
+import { authHeader } from "../api/authHeader.js";
+
 const SERVER_URL =
   (import.meta as { env?: { VITE_SERVER_URL?: string } }).env?.VITE_SERVER_URL
     ?.replace("ws://", "http://")
@@ -32,12 +34,14 @@ let cached: RTCIceServer[] | null = null;
 export async function getIceServers(): Promise<RTCIceServer[]> {
   if (cached) return cached;
   try {
-    const res = await fetch(`${SERVER_URL}/turn-credentials`);
+    const res = await fetch(`${SERVER_URL}/turn-credentials`, { headers: authHeader() });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as { iceServers: RTCIceServer[] };
     cached = data.iceServers;
     return cached;
-  } catch {
-    // TURN 서버 설정이 없거나 요청 실패 시 구글 STUN으로 폴백
+  } catch (e) {
+    // 요청 실패 시 구글 STUN으로 폴백. TURN이 없으면 일부 네트워크에서 연결이 안 되므로 원인을 찾을 수 있게 남긴다
+    console.warn("[ice] TURN 정보를 받지 못해 기본 STUN만 사용:", e);
     return [{ urls: "stun:stun.l.google.com:19302" }];
   }
 }
