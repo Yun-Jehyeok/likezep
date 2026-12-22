@@ -18,8 +18,8 @@ import { monitorEventLoopDelay, type IntervalHistogram } from "node:perf_hooks";
 import { Player, ProximityRoomState } from "./schema/RoomState.js";
 import { computeProximityChanges } from "./logic/proximity.js";
 import { config } from "../config.js";
-import { findRoomById } from "../db/roomRepository.js";
-import { findUserById } from "../db/userRepository.js";
+import { checkRoomAccess } from "../services/roomAccess.js";
+import { closeRoom, closeSession, openSession } from "../mediasoup/registry.js";
 import { logAccess } from "../db/accessLogRepository.js";
 import { saveMessage } from "../db/chatRepository.js";
 import { getTimer, startTimer, pauseTimer, stopTimer, flushDayReset, type TimerState } from "../services/studyTimer.js";
@@ -204,23 +204,18 @@ export class ProximityRoom extends Room<ProximityRoomState> {
    */
   async onAuth(_client: Client, options: { token?: string; dbRoomId?: string }) {
     try {
-      const { token, dbRoomId } = options;
+      const { token } = options;
+      // 이 룸 인스턴스의 값으로 확인한다. options는 클라이언트가 정하는 값이라 다른 룸을 적어 보낼 수 있다
+      const { dbRoomId } = this;
       if (!token) throw new Error("Token required");
 
       // JWT 서명 검증 — 위조된 토큰은 여기서 예외 발생
       const payload = jwt.verify(token, config.JWT_SECRET) as AuthPayload;
 
       if (dbRoomId) {
-        // DB의 최신 groupId 기준으로 체크 (JWT는 배정 후 갱신 안 됨)
-        const [room, user] = await Promise.all([
-          findRoomById(dbRoomId),
-          findUserById(payload.userId),
-        ]);
-        if (!room) throw new Error("Room not found");
-        // private 룸은 같은 그룹의 멘티만 입장 가능
-        if (room.type === "private" && user?.role === "mentee" && user.groupId !== room.groupId) {
-          throw new Error("Access denied");
-        }
+        const access = await checkRoomAccess(dbRoomId, payload.userId);
+        if (access === "not-found") throw new Error("Room not found");
+        if (access === "denied") throw new Error("Access denied");
       }
 
       return payload;
@@ -238,7 +233,10 @@ export class ProximityRoom extends Room<ProximityRoomState> {
     const auth = client.auth as AuthPayload | undefined;
     const displayName = options.name ?? auth?.userId ?? "Anonymous";
     this.userNames.set(client.sessionId, displayName);
-    if (auth?.userId) this.userIdBySession.set(client.sessionId, auth.userId);
+    if (auth?.userId) {
+      this.userIdBySession.set(client.sessionId, auth.userId);
+      openSession(this.roomId, client.sessionId, auth.userId);
+    }
 
     const player = new Player();
     player.id = client.sessionId;
@@ -275,6 +273,8 @@ export class ProximityRoom extends Room<ProximityRoomState> {
     const auth = client.auth as AuthPayload | undefined;
     this.userNames.delete(client.sessionId);
     this.userIdBySession.delete(client.sessionId);
+    // 이 세션이 연 화면공유 연결(공유·시청)을 모두 닫는다
+    closeSession(this.roomId, client.sessionId);
     if (auth?.userId) {
       const t = pauseTimer(auth.userId);
       upsertStudyLog(auth.userId, t.dayKey, t.accumulatedSec).catch(console.error);
@@ -307,6 +307,11 @@ export class ProximityRoom extends Room<ProximityRoomState> {
 
     for (const key of toRemove) this.connectedPairs.delete(key);
     this.state.players.delete(id);
+  }
+
+  /** 마지막 사람이 나가 룸이 사라질 때 */
+  onDispose() {
+    closeRoom(this.roomId);
   }
 
   onError(code: number, message?: string) {

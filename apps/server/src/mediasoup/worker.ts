@@ -1,6 +1,7 @@
 import * as Sentry from "@sentry/node";
 import * as mediasoup from "mediasoup";
 import type { Worker } from "mediasoup/node/lib/types.js";
+import { connectionCounts } from "./state.js";
 
 let worker: Worker | null = null;
 
@@ -20,11 +21,11 @@ export async function getWorker(): Promise<Worker> {
   setInterval(async () => {
     try {
       const usage = await worker!.getResourceUsage();
-      console.log(JSON.stringify({ type: "ms-worker-usage", ...usage }));
+      console.log(JSON.stringify({ type: "ms-worker-usage", ...connectionCounts(), ...usage }));
     } catch (e) {
       console.warn("[mediasoup] getResourceUsage failed:", e);
     }
-  }, 30_000);
+  }, 30_000).unref();
 
   console.log("[mediasoup] worker created");
   return worker;

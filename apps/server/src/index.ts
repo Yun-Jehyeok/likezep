@@ -26,6 +26,7 @@ import { adminRouter } from "./api/admin.js";
 import { internalRouter } from "./api/internal.js";
 import { coursesRouter } from "./api/routes/courses.js";
 import { adminCoursesRouter } from "./api/routes/adminCourses.js";
+import { requireAuth } from "./api/middleware/auth.js";
 import { config } from "./config.js";
 
 // Sentry 초기화 — DSN이 없으면 비활성화 (로컬 개발 환경에서 에러 전송 안 함)
@@ -52,7 +53,8 @@ app.use((req, res, next) => {
     res.header("Access-Control-Allow-Origin", reqOrigin);
     res.header("Vary", "Origin");
   }
-  res.header("Access-Control-Allow-Headers", "*");
+  // Authorization은 "*"에 포함되지 않는다(Fetch 표준). 직접 적어야 브라우저가 바뀌어도 로그인 요청이 막히지 않는다
+  res.header("Access-Control-Allow-Headers", "*, Authorization");
   res.header("Access-Control-Allow-Methods", "*");
   next();
 });
@@ -77,7 +79,7 @@ app.use("/ms", mediasoupRouter);     // mediasoup SFU (화면공유 transport/pr
  * P2P 연결을 맺지 못할 때 미디어를 중계해주는 서버다.
  * HMAC 기반 시간제 자격증명(TTL)을 발급해 무단 사용을 방지한다.
  */
-app.get("/turn-credentials", (_req, res) => {
+app.get("/turn-credentials", requireAuth, (_req, res) => {
   const { TURN_SECRET: secret, TURN_HOST: host, TURN_PORT: port, TURN_TTL: ttl } = config;
 
   // TURN 설정이 없으면 구글 STUN만 반환 (로컬 개발 환경)
