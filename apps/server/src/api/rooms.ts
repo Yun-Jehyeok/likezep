@@ -2,6 +2,7 @@ import * as Sentry from "@sentry/node";
 import { Router, type Router as ExpressRouter } from "express";
 import { matchMaker } from "@colyseus/core";
 import { requireAuth } from "./middleware/auth.js";
+import { requireRoomAccess } from "../services/roomAccess.js";
 import { findAllRooms, findPublicRooms, findRoomsForMentee, findRoomById } from "../db/roomRepository.js";
 import { getRecentMessages } from "../db/chatRepository.js";
 import { findUsersByGroupId } from "../db/userRepository.js";
@@ -37,7 +38,7 @@ router.get("/", requireAuth, async (req, res) => {
   })));
 });
 
-router.get("/:roomId/chat", requireAuth, async (req, res) => {
+router.get("/:roomId/chat", requireAuth, requireRoomAccess, async (req, res) => {
   try {
     const raw = req.query.before;
     const beforeId = typeof raw === "string" && /^\d+$/.test(raw) ? raw : undefined;
@@ -50,7 +51,7 @@ router.get("/:roomId/chat", requireAuth, async (req, res) => {
   }
 });
 
-router.get("/:roomId/study-stats", requireAuth, async (req, res) => {
+router.get("/:roomId/study-stats", requireAuth, requireRoomAccess, async (req, res) => {
   try {
     const { roomId } = req.params;
     const daysParam = typeof req.query.days === "string" ? parseInt(req.query.days, 10) : 30;

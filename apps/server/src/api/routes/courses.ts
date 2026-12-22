@@ -7,7 +7,7 @@ import {
   findMaterial,
   upsertProgress,
 } from "../../db/coursesRepository.js";
-import { getThumbnailUrl, getVideoSignedUrl, getDownloadSignedUrl } from "../../lib/s3.js";
+import { getThumbnailUrl, getVideoSignedUrl, getDownloadSignedUrl, requireStorage } from "../../lib/s3.js";
 
 const router: ExpressRouter = Router();
 
@@ -46,7 +46,7 @@ router.get("/:courseId", requireAuth, async (req, res) => {
 });
 
 // GET /api/courses/:courseId/lessons/:lessonId/video-url — presigned 영상 URL 발급
-router.get("/:courseId/lessons/:lessonId/video-url", requireAuth, async (req, res) => {
+router.get("/:courseId/lessons/:lessonId/video-url", requireAuth, requireStorage, async (req, res) => {
   const courseId = Number(req.params.courseId);
   const lessonId = Number(req.params.lessonId);
 
@@ -66,7 +66,7 @@ router.get("/:courseId/lessons/:lessonId/video-url", requireAuth, async (req, re
 });
 
 // GET /api/courses/:courseId/materials/:materialId/download-url — presigned 다운로드 URL 발급
-router.get("/:courseId/materials/:materialId/download-url", requireAuth, async (req, res) => {
+router.get("/:courseId/materials/:materialId/download-url", requireAuth, requireStorage, async (req, res) => {
   const courseId = Number(req.params.courseId);
   const materialId = Number(req.params.materialId);
 

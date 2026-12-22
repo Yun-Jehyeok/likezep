@@ -11,8 +11,7 @@ import {
   createMaterial,
   deleteMaterial,
 } from "../../db/coursesRepository.js";
-import { getUploadSignedUrl, deleteObject } from "../../lib/s3.js";
-import { config } from "../../config.js";
+import { getUploadSignedUrl, deleteObject, requireStorage } from "../../lib/s3.js";
 
 const router: ExpressRouter = Router();
 
@@ -147,7 +146,7 @@ router.delete("/:courseId/lessons/:lessonId", async (req, res) => {
 });
 
 // POST /api/admin/courses/:courseId/materials/upload-url — 자료 업로드 presigned URL 발급
-router.post("/:courseId/materials/upload-url", async (req, res) => {
+router.post("/:courseId/materials/upload-url", requireStorage, async (req, res) => {
   const courseId = Number(req.params.courseId);
   if (isNaN(courseId)) {
     res.status(404).json({ error: { code: "NOT_FOUND", message: "Course not found" } });
@@ -176,12 +175,7 @@ router.post("/:courseId/materials/upload-url", async (req, res) => {
     order: 0,
   });
 
-  const bucket = config.S3_VIDEOS_BUCKET;
-  const region = config.AWS_VIDEOS_REGION;
   const uploadUrl = await getUploadSignedUrl(fileKey, contentType.trim(), 600);
-
-  // uploadUrl은 s3.ts에서 버킷명을 참조하므로 별도 endpoint URL 구성 불필요
-  void bucket; void region;
 
   res.json({ uploadUrl, fileKey, materialId: material.id });
 });
