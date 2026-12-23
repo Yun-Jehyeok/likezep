@@ -9,14 +9,14 @@
             // 강의 목록 API·첫 화면 썸네일 선행 요청 — HTML 단계 (강의실 성능 §5.1 ①·③, docs/plans/learn-performance.md)
             // shell 첫 렌더(감속 cold 약 2.7s, warm 약 1.4s)를 기다리지 않고 HTML을 받자마자 /api/courses를 보낸다.
             // - /learn: 강의실 첫 진입·재방문 (①)
-            // - /lobby: 로비에서 강의실로 갈 때 클릭 뒤 API·썸네일 왕복을 없앤다 (③). 25초 안에 누르면 이 응답을 쓴다.
+            // - /lobby: 로비에서 강의실로 갈 때 클릭 뒤 API·썸네일 왕복을 없앤다 (③). 30초 안에 누르면 이 응답을 쓴다.
             //   데이터 절약 모드(Save-Data)면 로비에서는 하지 않는다
-            // - 계약은 apps/shell/src/app/prefetch.ts와 같다: window.__likezepPrefetch["/api/courses"] = { at, promise, failed? }
-            //   learn(apps/learn/src/prefetch.ts)이 꺼내 쓰고, shell prefetchApi는 25초 안 같은 경로면 다시 요청하지 않는다
+            // - 계약: window.__likezepPrefetch["/api/courses"] = { at, promise, failed? }
+            //   shell이 시작할 때 이 promise로 QueryClient 캐시를 채운다(@mentoring/ui/query seedCourseList). learn은 캐시를 쓴다
             // - 요청 모양(헤더·실패 처리)은 @mentoring/ui createApiClient와, 썸네일 장수 어림은 prefetch.ts preloadListThumbnails와 맞춘다
             //   (둘 중 하나를 바꾸면 여기도 고칠 것)
             // - API 주소는 빌드 때 Vite가 HTML의 env 자리표시자를 VITE_API_URL 값으로 바꾼다. 못 바꿨으면 건너뛴다
-            // - 실패해도 learn이 직접 요청하므로 동작은 같다
+            // - 실패해도 seedCourseList가 직접 요청하므로 동작은 같다
             (function () {
                 try {
                     var token = localStorage.getItem("auth_token");
@@ -31,7 +31,7 @@
                         var exp = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp;
                         if (exp && Date.now() / 1000 >= exp) return;
                     } catch (e) {
-                        /* 해석 못 하면 그냥 요청 (만료면 401 → learn이 직접 요청) */
+                        /* 해석 못 하면 그냥 요청 (만료면 401 → shell이 직접 요청) */
                     }
                     var path = "/api/courses";
                     var promise = fetch(api + path, {
@@ -43,7 +43,7 @@
                     });
                     var entry = { at: Date.now(), promise: promise };
                     promise.catch(function () {
-                        entry.failed = true; // unhandled rejection 방지 + shell prefetchApi가 중복 방지에서 빼고 다시 요청
+                        entry.failed = true; // unhandled rejection 방지
                     });
                     (window.__likezepPrefetch = window.__likezepPrefetch || {})[path] = entry;
                     promise.then(function (list) {
