@@ -102,6 +102,7 @@ export default defineConfig(({ command }) => ({
                 react: { singleton: true, requiredVersion: "^18.3.0" },
                 "react-dom": { singleton: true, requiredVersion: "^18.3.0" },
                 zustand: { singleton: true },
+                "@tanstack/react-query": { singleton: true },
                 "@mentoring/ui": { singleton: true },
                 "react-router-dom": { singleton: true },
             },

@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryKeys, refreshCourseLists } from "@mentoring/ui/query";
 import { api, API_BASE_URL, authToken, type CourseDetail, type LessonItem } from "../../api";
 import {
     isPeriodicSaveDue,
@@ -38,13 +40,11 @@ function formatFileSize(bytes: number | null | undefined): string {
 }
 
 export function CoursePage() {
-    const { courseId } = useParams<{ courseId: string }>();
+    const { courseId = "" } = useParams<{ courseId: string }>();
     const navigate = useNavigate();
+    const queryClient = useQueryClient();
     const [activeTab, setActiveTab] = useState<Tab>("description");
-    const [course, setCourse] = useState<CourseDetail | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [currentLessonId, setCurrentLessonId] = useState<number | null>(null);
-    const [videoUrl, setVideoUrl] = useState<string | null>(null);
+    const [selectedLessonId, setSelectedLessonId] = useState<number | null>(null);
     // locally-completed lesson IDs not yet reflected in server response
     const [localCompleted, setLocalCompleted] = useState<Set<number>>(new Set());
 
@@ -56,57 +56,54 @@ export function CoursePage() {
     const pendingProgressRef = useRef<PendingProgress | null>(null);
     // 이 페이지가 서버에 있다고 아는 마지막 값 (레슨별). 처음엔 강의 상세 응답, 이후 2xx를 확인한 저장 값
     const lastSavedRef = useRef<Map<number, Progress>>(new Map());
-    const urlRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const localCompletedRef = useRef<Set<number>>(new Set());
+
+    // 보는 동안에는 다시 받지 않는다: 이어보기 위치와 "서버에 있는 마지막 값"의 기준이 재생 중에 바뀌면 안 된다.
+    // 나갔다 다시 열면 새로 받는다(gcTime 0) — 그사이 저장된 최신 위치에서 이어 보게
+    const { data: course, isPending, isError } = useQuery({
+        queryKey: queryKeys.courseDetail(courseId),
+        queryFn: () => api.get<CourseDetail>(`/api/courses/${courseId}`),
+        staleTime: Infinity,
+        gcTime: 0,
+    });
+    const currentLesson =
+        course?.lessons.find((l) => l.id === selectedLessonId) ??
+        course?.lessons.find((l) => !l.completed) ??
+        course?.lessons[0] ??
+        null;
+    const currentLessonId = currentLesson?.id ?? null;
+
+    // 레슨을 고를 때마다 새로 받고(gcTime 0), 만료 60초 전에 갱신한다. 숨은 탭에서도 재생이 이어지므로 갱신한다
+    const { data: video } = useQuery({
+        queryKey: queryKeys.videoUrl(courseId, currentLessonId),
+        queryFn: () =>
+            api.get<{ url: string; expiresIn: number }>(`/api/courses/${courseId}/lessons/${currentLessonId}/video-url`),
+        enabled: currentLessonId !== null,
+        staleTime: Infinity,
+        gcTime: 0,
+        refetchInterval: (query) => (query.state.data ? (query.state.data.expiresIn - 60) * 1000 : false),
+        refetchIntervalInBackground: true,
+    });
+    const videoUrl = video?.url;
 
     useEffect(() => { currentLessonIdRef.current = currentLessonId; }, [currentLessonId]);
     useEffect(() => { localCompletedRef.current = localCompleted; }, [localCompleted]);
 
     // Keep currentLessonRef in sync
     useEffect(() => {
-        currentLessonRef.current = course?.lessons.find((l) => l.id === currentLessonId) ?? null;
-    }, [course, currentLessonId]);
+        currentLessonRef.current = currentLesson;
+    }, [currentLesson]);
 
-    // Fetch course detail
     useEffect(() => {
-        if (!courseId) return;
-        api.get<CourseDetail>(`/api/courses/${courseId}`)
-            .then((data) => {
-                lastSavedRef.current = new Map(
-                    data.lessons.map((l) => [l.id, { watchedSeconds: l.watchedSeconds, completed: l.completed }]),
-                );
-                setCourse(data);
-                if (data.lessons.length > 0) {
-                    const first = data.lessons.find((l) => !l.completed) ?? data.lessons[0];
-                    setCurrentLessonId(first.id);
-                }
-            })
-            .catch(() => navigate(".."))
-            .finally(() => setLoading(false));
-    }, [courseId, navigate]);
+        if (!course) return;
+        lastSavedRef.current = new Map(
+            course.lessons.map((l) => [l.id, { watchedSeconds: l.watchedSeconds, completed: l.completed }]),
+        );
+    }, [course]);
 
-    // Fetch video URL when lesson changes, schedule refresh before expiry
     useEffect(() => {
-        if (!courseId || !currentLessonId) return;
-        setVideoUrl(null);
-        if (urlRefreshTimerRef.current) clearTimeout(urlRefreshTimerRef.current);
-
-        const fetchUrl = (lessonId: number) => {
-            api.get<{ url: string; expiresIn: number }>(
-                `/api/courses/${courseId}/lessons/${lessonId}/video-url`
-            ).then(({ url, expiresIn }) => {
-                if (currentLessonIdRef.current !== lessonId) return;
-                setVideoUrl(url);
-                urlRefreshTimerRef.current = setTimeout(
-                    () => { if (currentLessonIdRef.current === lessonId) fetchUrl(lessonId); },
-                    (expiresIn - 60) * 1000
-                );
-            }).catch(() => {});
-        };
-
-        fetchUrl(currentLessonId);
-        return () => { if (urlRefreshTimerRef.current) clearTimeout(urlRefreshTimerRef.current); };
-    }, [courseId, currentLessonId]);
+        if (isError) navigate("..");
+    }, [isError, navigate]);
 
     // 진행률 저장 (공용 API 클라이언트). 2xx면 서버에 있는 값으로 기록하고, 완료면 화면의 완료 표시에 더한다
     const saveProgress = useCallback((lessonId: number, progress: Progress) => {
@@ -117,9 +114,11 @@ export function CoursePage() {
                 if (progress.completed) {
                     setLocalCompleted((prev) => (prev.has(lessonId) ? prev : new Set([...prev, lessonId])));
                 }
+                // 화면이 내려간 뒤 끝난 저장도 여기로 온다
+                return refreshCourseLists(queryClient);
             })
             .catch(() => {});
-    }, [courseId]);
+    }, [courseId, queryClient]);
 
     // FR-C-06 문서 이탈(탭 닫기·새로고침·다른 사이트로 이동): beforeunload에서 fetch keepalive로 보낸다.
     // pagehide에서 보내면 preflight가 필요한 다른 출처 요청이 서버에 닿지 않는다(이슈 #60 qa 실험 0/6).
@@ -191,7 +190,7 @@ export function CoursePage() {
             pendingProgressRef.current = null;
             lastSaveTimeRef.current = 0;
         }
-        setCurrentLessonId(lessonId);
+        setSelectedLessonId(lessonId);
     }, [saveProgress]);
 
     const downloadMaterial = useCallback(async (materialId: number) => {
@@ -206,10 +205,9 @@ export function CoursePage() {
     }, [courseId]);
 
     // 로딩 중에도 헤더·레이아웃을 먼저 그리고 데이터 자리만 스켈레톤으로 둔다 (P2. 테두리 스피너는 FCP로 집계되지 않는다)
-    if (loading) return <CoursePageSkeleton onBack={() => navigate("..")} />;
+    if (isPending) return <CoursePageSkeleton onBack={() => navigate("..")} />;
     if (!course) return null;
 
-    const currentLesson = course.lessons.find((l) => l.id === currentLessonId);
     const serverCompletedIds = new Set(course.lessons.filter((l) => l.completed).map((l) => l.id));
     const newlyCompleted = [...localCompleted].filter((id) => !serverCompletedIds.has(id));
     const displayCompletedCount = course.completedCount + newlyCompleted.length;

@@ -1,41 +1,54 @@
 import { useEffect } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { createApiClient, useAuthStore, type UserRole } from "@mentoring/ui";
+import { queryKeys } from "@mentoring/ui/query";
 
 const api = createApiClient(import.meta.env.VITE_API_URL);
+
+interface Me {
+    id: string;
+    name: string;
+    role: UserRole;
+    groupId: string | null;
+}
+
+/** 그룹이 배정됐거나 멘토/관리자로 바뀌면 대기 해제 */
+const isReleased = (me: Me | undefined) => !!me && (!!me.groupId || me.role !== "mentee");
 
 export function WaitingPage() {
     const { user, updateUser, setToken, clearAuth } = useAuthStore();
     const navigate = useNavigate();
 
+    // 대기가 풀리면 더 묻지 않는다. me가 바뀌지 않아 아래 effect가 한 번만 실행된다
+    const { data: me } = useQuery({
+        queryKey: queryKeys.me,
+        queryFn: () => api.get<Me>("/api/auth/me"),
+        refetchInterval: (query) => (isReleased(query.state.data) ? false : 3000),
+        refetchOnWindowFocus: (query) => !isReleased(query.state.data),
+        retry: 0,
+        gcTime: 0, // 다시 대기 화면에 왔을 때 지난번 배정 결과로 이동하지 않게
+    });
+
     useEffect(() => {
-        const poll = setInterval(async () => {
-            try {
-                const me = await api.get<{
-                    id: string;
-                    name: string;
-                    role: UserRole;
-                    groupId: string | null;
-                }>("/api/auth/me");
-                // 그룹이 배정됐거나 멘토/관리자로 바뀌면 대기 해제
-                if (me.groupId || me.role !== "mentee") {
-                    // 로그인 시 받은 토큰에는 groupId=null이 들어 있어 /api/rooms가 그룹 룸을 빼고 준다.
-                    // DB 최신 값으로 토큰을 다시 받아야 로비에 그룹 룸이 보인다.
-                    try {
-                        const { token } = await api.post<{ token: string }>("/api/auth/refresh", {});
-                        setToken(token);
-                    } catch {
-                        // 갱신 실패 시에도 이동은 진행 — 룸 입장 권한은 서버가 DB 기준으로 다시 확인한다
-                    }
-                    updateUser({ groupId: me.groupId, role: me.role });
-                    navigate("/lobby", { replace: true });
-                }
-            } catch {
-                // 폴링 실패는 조용히 무시
-            }
-        }, 3000);
-        return () => clearInterval(poll);
-    }, [navigate, updateUser, setToken]);
+        if (!me || !isReleased(me)) return;
+        let left = false;
+        void (async () => {
+            // 로그인 시 받은 토큰에는 groupId=null이 들어 있어 /api/rooms가 그룹 룸을 빼고 준다.
+            // DB 최신 값으로 토큰을 다시 받아야 로비에 그룹 룸이 보인다.
+            const refreshed = await api
+                .post<{ token: string }>("/api/auth/refresh", {})
+                // 갱신 실패 시에도 이동은 진행 — 룸 입장 권한은 서버가 DB 기준으로 다시 확인한다
+                .catch(() => null);
+            if (left) return; // 기다리는 동안 로그아웃했으면 토큰을 되살리지 않는다
+            if (refreshed) setToken(refreshed.token);
+            updateUser({ groupId: me.groupId, role: me.role });
+            navigate("/lobby", { replace: true });
+        })();
+        return () => {
+            left = true;
+        };
+    }, [me, navigate, updateUser, setToken]);
 
     function handleLogout() {
         clearAuth();
