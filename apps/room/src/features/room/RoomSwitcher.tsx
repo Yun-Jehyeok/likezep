@@ -1,15 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { createApiClient } from "@mentoring/ui";
+import { roomListOptions } from "@mentoring/ui/query";
 
 const api = createApiClient(import.meta.env.VITE_API_URL);
-
-interface RoomOption {
-    id: string;
-    name: string;
-    type: string;
-    occupants: number;
-}
 
 interface Props {
     currentRoomId: string;
@@ -17,13 +12,9 @@ interface Props {
 
 export function RoomSwitcher({ currentRoomId }: Props) {
     const [open, setOpen] = useState(false);
-    const [rooms, setRooms] = useState<RoomOption[]>([]);
+    // 로비에서 받은 목록을 바로 보여 주고, 열 때마다 새로 받아 갱신한다
+    const { data: rooms = [] } = useQuery({ ...roomListOptions(api), enabled: open });
     const navigate = useNavigate();
-
-    useEffect(() => {
-        if (!open) return;
-        api.get<RoomOption[]>("/api/rooms").then(setRooms).catch(console.error);
-    }, [open]);
 
     const others = rooms.filter((r) => r.id !== currentRoomId);
 

@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { createApiClient } from "@mentoring/ui";
+import { queryKeys } from "@mentoring/ui/query";
+
+const api = createApiClient(import.meta.env.VITE_API_URL);
 
 interface UserInfo { id: string; name: string }
 interface LogEntry { userId: string; date: string; totalSeconds: number }
 interface StatsResponse { users: UserInfo[]; logs: LogEntry[] }
 
 const CERT_SECONDS = 4 * 3600; // 4시간
+const STATS_DAYS = 90;
 
 function formatHM(totalSec: number): string {
   const h = Math.floor(totalSec / 3600);
@@ -34,9 +39,10 @@ interface Props {
 export function StudyStatsModal({ roomId, onClose }: Props) {
   const overlayRef = useRef<HTMLDivElement>(null);
 
-  const [data, setData] = useState<StatsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { data, isError } = useQuery({
+    queryKey: queryKeys.studyStats(roomId, { days: STATS_DAYS }),
+    queryFn: () => api.get<StatsResponse>(`/api/rooms/${roomId}/study-stats?days=${STATS_DAYS}`),
+  });
 
   const [view, setView] = useState<View>("summary");
   const [period, setPeriod] = useState<Period>("daily");
@@ -45,25 +51,16 @@ export function StudyStatsModal({ roomId, onClose }: Props) {
   const [selectedYear, setSelectedYear] = useState(now.getFullYear());
   const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1);
 
-  useEffect(() => {
-    const api = createApiClient(import.meta.env.VITE_API_URL);
-    setLoading(true);
-    api.get<StatsResponse>(`/api/rooms/${roomId}/study-stats?days=90`)
-      .then((res) => setData(res))
-      .catch(() => setError("통계를 불러오지 못했어요."))
-      .finally(() => setLoading(false));
-  }, [roomId]);
-
   // 오버레이 클릭으로 닫기
   const handleOverlayClick = (e: React.MouseEvent) => {
     if (e.target === overlayRef.current) onClose();
   };
 
-  if (loading || !data) {
+  if (!data) {
     return (
       <div ref={overlayRef} onClick={handleOverlayClick} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
         <div className="bg-white rounded-2xl p-8 min-w-[320px] flex items-center justify-center">
-          {error ? <span className="text-red-500 text-sm">{error}</span> : <span className="text-sm text-[#8a8a8a]">불러오는 중...</span>}
+          {isError ? <span className="text-red-500 text-sm">통계를 불러오지 못했어요.</span> : <span className="text-sm text-[#8a8a8a]">불러오는 중...</span>}
         </div>
       </div>
     );
