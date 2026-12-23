@@ -13,6 +13,7 @@
         "typescript": "*"
     },
     "dependencies": {
+        "@tanstack/react-query": "^5.108.9",
         "zustand": "^5.0.0"
     }
 }
