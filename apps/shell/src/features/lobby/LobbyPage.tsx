@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { createApiClient, useAuthStore } from "@mentoring/ui";
+import { roomListOptions, type RoomCard } from "@mentoring/ui/query";
 import { isSaveData, preloadLearn, schedulePreloadLearn } from "../../app/remotes";
 import { prefetchLearnList } from "../../app/prefetch";
 
@@ -11,14 +13,6 @@ function warmLearn() {
 }
 
 const api = createApiClient(import.meta.env.VITE_API_URL);
-
-interface RoomCard {
-    id: string;
-    name: string;
-    type: "public" | "private";
-    groupId: string | null;
-    occupants: number;
-}
 
 const ROLE_LABEL: Record<string, string> = {
     admin: "관리자",
@@ -35,26 +29,19 @@ const ROLE_STYLE: Record<string, string> = {
 export function LobbyPage() {
     const { user, clearAuth } = useAuthStore();
     const navigate = useNavigate();
-    const [rooms, setRooms] = useState<RoomCard[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
-
-    useEffect(() => {
-        function fetchRooms() {
-            return api
-                .get<RoomCard[]>("/api/rooms")
-                .then(setRooms)
-                .catch(() => setError("룸 목록을 불러오지 못했습니다."));
-        }
-
-        fetchRooms().finally(() => setLoading(false));
-        const interval = setInterval(fetchRooms, 5000);
-        return () => clearInterval(interval);
-    }, []);
+    const { data: rooms, isFetchedAfterMount } = useQuery({
+        ...roomListOptions(api),
+        refetchInterval: 5000,
+        refetchOnWindowFocus: true, // 숨은 탭에서 멈춘 폴링을 돌아올 때 바로 잇는다
+        retry: 0, // 다음 주기가 재시도를 대신한다
+    });
+    // 첫 조회가 실패한 뒤 다음 주기의 요청 중에는 status가 pending으로 돌아간다. 그동안에도 오류를 유지하려고 status로 가르지 않는다
+    const failed = !rooms && isFetchedAfterMount;
+    const loading = !rooms && !failed;
 
     // 강의실 목록 API·첫 화면 썸네일을 미리 받는다 (§5.1 ③, app/prefetch.ts). 하드 내비게이션이면 index.html 인라인
-    // 스크립트가 이미 보냈으므로 중복 방지로 건너뛰고, SPA로 로비에 온 경우(로그인 직후·룸에서 돌아옴)에 여기서 보낸다.
-    // 25초 안에 강의실을 누르면 클릭 뒤 API·썸네일 왕복이 없다. Save-Data면 하지 않는다(마우스 올림 때만)
+    // 스크립트가 이미 보냈으므로 그 요청에 합쳐지고, SPA로 로비에 온 경우(로그인 직후·룸에서 돌아옴)에 여기서 보낸다.
+    // 30초 안에 강의실을 누르면 클릭 뒤 API·썸네일 왕복이 없다. Save-Data면 하지 않는다(마우스 올림 때만)
     useEffect(() => {
         if (!isSaveData()) prefetchLearnList();
     }, []);
@@ -134,9 +121,9 @@ export function LobbyPage() {
                     </div>
                 )}
 
-                {error && <div className="px-4 py-3 rounded-xl bg-[#fff1f0] border border-[#ffd6d3] text-[#e03131] text-sm">{error}</div>}
+                {failed && <div className="px-4 py-3 rounded-xl bg-[#fff1f0] border border-[#ffd6d3] text-[#e03131] text-sm">룸 목록을 불러오지 못했습니다.</div>}
 
-                {!loading && !error && (
+                {rooms && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                         {rooms.map((room) => (
                             <RoomCardItem

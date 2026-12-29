@@ -1,6 +1,8 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createApiClient } from "@mentoring/ui";
+import { queryKeys } from "@mentoring/ui/query";
 
 const api = createApiClient(import.meta.env.VITE_API_URL);
 
@@ -57,100 +59,117 @@ export function AdminPage() {
     const navigate = useNavigate();
     const [tab, setTab] = useState<Tab>("status");
     const [groupInput, setGroupInput] = useState("");
-    const [creating, setCreating] = useState(false);
     const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
     const [editingGroupName, setEditingGroupName] = useState("");
 
-    const [statusList, setStatusList] = useState<RoomStatus[]>([]);
-    const [users, setUsers] = useState<User[]>([]);
-    const [groups, setGroups] = useState<Group[]>([]);
-    const [logs, setLogs] = useState<Log[]>([]);
-    const [loading, setLoading] = useState(false);
+    const queryClient = useQueryClient();
+    const status = useQuery({
+        queryKey: queryKeys.adminStatus,
+        queryFn: () => api.get<RoomStatus[]>("/api/admin/status"),
+        enabled: tab === "status",
+        refetchInterval: 5000,
+        refetchOnWindowFocus: true, // 숨은 탭에서 멈춘 폴링을 돌아올 때 바로 잇는다
+        retry: 0, // 다음 주기가 재시도를 대신한다
+    });
+    const usersQuery = useQuery({
+        queryKey: queryKeys.adminUsers,
+        queryFn: () => api.get<User[]>("/api/admin/users"),
+        enabled: tab === "groups",
+    });
+    const groupsQuery = useQuery({
+        queryKey: queryKeys.adminGroups,
+        queryFn: () => api.get<Group[]>("/api/admin/groups"),
+        enabled: tab === "groups",
+    });
+    const logsQuery = useQuery({
+        queryKey: queryKeys.adminLogs,
+        queryFn: () => api.get<Log[]>("/api/admin/logs"),
+        enabled: tab === "logs",
+    });
+    const statusList = status.data ?? [];
+    const users = usersQuery.data ?? [];
+    const groups = groupsQuery.data ?? [];
+    const logs = logsQuery.data ?? [];
 
-    const fetchStatus = useCallback(async () => {
-        setLoading(true);
-        try {
-            setStatusList(await api.get<RoomStatus[]>("/api/admin/status"));
-        } finally {
-            setLoading(false);
-        }
-    }, []);
+    /** 변경 응답을 화면에 바로 반영한다. 변경 전에 보낸 조회가 늦게 와서 옛 값으로 덮지 않게 먼저 취소한다 */
+    async function applyChange(change: { users?: (prev: User[]) => User[]; groups?: (prev: Group[]) => Group[] }) {
+        await Promise.all([
+            queryClient.cancelQueries({ queryKey: queryKeys.adminUsers }),
+            queryClient.cancelQueries({ queryKey: queryKeys.adminGroups }),
+        ]);
+        queryClient.setQueryData<User[]>(queryKeys.adminUsers, (prev) => prev && (change.users?.(prev) ?? prev));
+        queryClient.setQueryData<Group[]>(queryKeys.adminGroups, (prev) => prev && (change.groups?.(prev) ?? prev));
+    }
 
-    const fetchGroups = useCallback(async () => {
-        setLoading(true);
-        try {
-            const [fetchedUsers, fetchedGroups] = await Promise.all([api.get<User[]>("/api/admin/users"), api.get<Group[]>("/api/admin/groups")]);
-            setUsers(fetchedUsers);
-            setGroups(fetchedGroups);
-        } finally {
-            setLoading(false);
-        }
-    }, []);
+    const refetchUsersAndGroups = () => {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.adminUsers });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.adminGroups });
+    };
+    // 그룹을 만들거나 지우면 그룹 룸도 생기고 없어진다
+    const refetchAfterRoomChange = () => {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.admin });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.roomList });
+    };
 
-    const fetchLogs = useCallback(async () => {
-        setLoading(true);
-        try {
-            setLogs(await api.get<Log[]>("/api/admin/logs"));
-        } finally {
-            setLoading(false);
-        }
-    }, []);
-
-    useEffect(() => {
-        if (tab === "status") fetchStatus();
-        else if (tab === "groups") fetchGroups();
-        else if (tab === "logs") fetchLogs();
-    }, [tab, fetchStatus, fetchGroups, fetchLogs]);
-
-    // 실시간 현황은 5초마다 갱신
-    useEffect(() => {
-        if (tab !== "status") return;
-        const id = setInterval(fetchStatus, 5000);
-        return () => clearInterval(id);
-    }, [tab, fetchStatus]);
-
-    async function handleCreateGroup() {
-        if (!groupInput.trim()) return;
-        setCreating(true);
-        try {
-            const { group } = await api.post<{ group: Group; room: { id: string; name: string } }>("/api/admin/groups", { name: groupInput.trim() });
-            setGroups((prev) => [...prev, group]);
+    const createGroup = useMutation({
+        mutationFn: (name: string) => api.post<{ group: Group; room: { id: string; name: string } }>("/api/admin/groups", { name }),
+        onSuccess: async ({ group }) => {
+            await applyChange({ groups: (prev) => [...prev.filter((g) => g.id !== group.id), group] });
             setGroupInput("");
-        } finally {
-            setCreating(false);
-        }
+            refetchAfterRoomChange();
+        },
+    });
+
+    const renameGroup = useMutation({
+        mutationFn: ({ id, name }: Group) => api.patch<Group>(`/api/admin/groups/${id}`, { name }),
+        onSuccess: async (updated, { id }) => {
+            await applyChange({
+                groups: (prev) => prev.map((g) => (g.id === id ? updated : g)),
+                users: (prev) => prev.map((u) => (u.groupId === id ? { ...u, groupName: updated.name } : u)),
+            });
+            setEditingGroupId(null);
+            refetchUsersAndGroups();
+        },
+    });
+
+    const deleteGroup = useMutation({
+        mutationFn: (id: string) => api.delete(`/api/admin/groups/${id}`),
+        onSuccess: async (_, id) => {
+            await applyChange({
+                groups: (prev) => prev.filter((g) => g.id !== id),
+                users: (prev) => prev.map((u) => (u.groupId === id ? { ...u, groupId: null, groupName: null } : u)),
+            });
+            refetchAfterRoomChange();
+        },
+    });
+
+    const changeUser = useMutation({
+        mutationFn: ({ id, body }: { id: string; body: { role: string } | { groupId: string | null } }) =>
+            api.patch<Pick<User, "id" | "role" | "groupId">>(`/api/admin/users/${id}`, body),
+        onSuccess: async ({ role, groupId }, { id }) => {
+            const groupName = groups.find((g) => g.id === groupId)?.name ?? null;
+            await applyChange({ users: (prev) => prev.map((u) => (u.id === id ? { ...u, role, groupId, groupName } : u)) });
+            refetchUsersAndGroups();
+        },
+    });
+
+    function handleCreateGroup() {
+        const name = groupInput.trim();
+        if (name) createGroup.mutate(name);
     }
 
-    async function handleRenameGroup(groupId: string) {
-        if (!editingGroupName.trim()) return;
-        const updated = await api.patch<Group>(`/api/admin/groups/${groupId}`, { name: editingGroupName.trim() });
-        setGroups((prev) => prev.map((g) => (g.id === groupId ? updated : g)));
-        setUsers((prev) => prev.map((u) => (u.groupId === groupId ? { ...u, groupName: updated.name } : u)));
-        setEditingGroupId(null);
+    function handleRenameGroup(id: string) {
+        const name = editingGroupName.trim();
+        if (name) renameGroup.mutate({ id, name });
     }
 
-    async function handleDeleteGroup(groupId: string, groupName: string) {
-        if (!window.confirm(`"${groupName}" 그룹을 삭제하면 소속 유저가 미배정 상태가 됩니다. 계속할까요?`)) return;
-        await api.delete(`/api/admin/groups/${groupId}`);
-        setGroups((prev) => prev.filter((g) => g.id !== groupId));
-        setUsers((prev) => prev.map((u) => (u.groupId === groupId ? { ...u, groupId: null, groupName: null } : u)));
+    function handleDeleteGroup(id: string, name: string) {
+        if (!window.confirm(`"${name}" 그룹을 삭제하면 소속 유저가 미배정 상태가 됩니다. 계속할까요?`)) return;
+        deleteGroup.mutate(id);
     }
 
-    async function handleUserChange(userId: string, field: "role" | "groupId", value: string) {
-        const body = field === "groupId" ? { groupId: value || null } : { role: value };
-        const updated = await api.patch<{ id: string; role: string; groupId: string | null }>(`/api/admin/users/${userId}`, body);
-        setUsers((prev) =>
-            prev.map((u) =>
-                u.id === userId
-                    ? {
-                          ...u,
-                          role: updated.role as User["role"],
-                          groupId: updated.groupId,
-                          groupName: groups.find((g) => g.id === updated.groupId)?.name ?? null,
-                      }
-                    : u,
-            ),
-        );
+    function handleUserChange(id: string, field: "role" | "groupId", value: string) {
+        changeUser.mutate({ id, body: field === "groupId" ? { groupId: value || null } : { role: value } });
     }
 
     return (
@@ -190,7 +209,7 @@ export function AdminPage() {
             <main className="flex-1 max-w-5xl w-full mx-auto px-6 py-8">
                 {/* 실시간 현황 */}
                 {tab === "status" &&
-                    (loading && statusList.length === 0 ? (
+                    (status.isLoading ? (
                         <p className="text-sm text-[#b2b2b2]">접속 현황을 불러오는 중...</p>
                     ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -239,11 +258,11 @@ export function AdminPage() {
                                 />
                                 <button
                                     type="button"
-                                    disabled={!groupInput.trim() || creating}
+                                    disabled={!groupInput.trim() || createGroup.isPending}
                                     onClick={handleCreateGroup}
                                     className="h-10 px-4 rounded-xl bg-[#0071ff] hover:bg-[#0064e6] disabled:bg-[#b2b2b2] text-white text-sm font-medium transition-colors cursor-pointer disabled:cursor-not-allowed"
                                 >
-                                    {creating ? "생성 중..." : "생성"}
+                                    {createGroup.isPending ? "생성 중..." : "생성"}
                                 </button>
                             </div>
                         </div>
@@ -311,7 +330,7 @@ export function AdminPage() {
                             <div className="px-5 py-4 border-b border-[#f4f6f9]">
                                 <h3 className="text-sm font-semibold text-[#17171b]">전체 유저</h3>
                             </div>
-                            {loading && users.length === 0 ? (
+                            {usersQuery.isLoading ? (
                                 <p className="px-5 py-4 text-sm text-[#b2b2b2]">유저 목록을 불러오는 중...</p>
                             ) : (
                                 <table className="w-full">
@@ -370,7 +389,7 @@ export function AdminPage() {
                         <div className="px-5 py-4 border-b border-[#f4f6f9]">
                             <h3 className="text-sm font-semibold text-[#17171b]">접속 로그</h3>
                         </div>
-                        {loading && logs.length === 0 ? (
+                        {logsQuery.isLoading ? (
                             <p className="px-5 py-4 text-sm text-[#b2b2b2]">로그를 불러오는 중...</p>
                         ) : (
                             <table className="w-full">

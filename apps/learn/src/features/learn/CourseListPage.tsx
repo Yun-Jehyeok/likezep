@@ -1,10 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, type CourseListItem } from "../../api";
-import { takePrefetched } from "../../prefetch";
+import { useQuery } from "@tanstack/react-query";
 import { useAuthStore } from "@mentoring/ui";
+import { courseListOptions, type CourseListItem } from "@mentoring/ui/query";
+import { api } from "../../api";
 
-const BASE_CATEGORIES = ["전체", "코딩테스트", "알고리즘", "자료구조", "시스템 설계", "CS 기초"];
+const ALL_CATEGORIES = "전체";
+const BASE_CATEGORIES = [ALL_CATEGORIES, "코딩테스트", "알고리즘", "자료구조", "시스템 설계", "CS 기초"];
 const ADMIN_ONLY_CATEGORY = "테스트 영상";
 
 const CATEGORY_COLORS: Record<string, { bg: string; icon: string }> = {
@@ -18,25 +20,15 @@ const CATEGORY_COLORS: Record<string, { bg: string; icon: string }> = {
 const DEFAULT_COLORS = { bg: "#f4f6f9", icon: "#666666" };
 
 export function CourseListPage() {
-    const [selectedCategory, setSelectedCategory] = useState("전체");
-    const [courses, setCourses] = useState<CourseListItem[]>([]);
-    const [loading, setLoading] = useState(true);
+    const [selectedCategory, setSelectedCategory] = useState(ALL_CATEGORIES);
     const navigate = useNavigate();
     const user = useAuthStore((s) => s.user);
     const isAdmin = user?.role === "admin";
     const categories = isAdmin ? [...BASE_CATEGORIES, ADMIN_ONLY_CATEGORY] : BASE_CATEGORIES;
 
-    useEffect(() => {
-        setLoading(true);
-        const query = selectedCategory === "전체" ? "" : `?category=${encodeURIComponent(selectedCategory)}`;
-        const path = `/api/courses${query}`;
-        // shell이 /learn 진입 때 먼저 시작한 요청이 있으면 그걸 쓴다(P3c). 실패했으면 직접 다시 요청
-        const prefetched = takePrefetched<CourseListItem[]>(path);
-        (prefetched ? prefetched.catch(() => api.get<CourseListItem[]>(path)) : api.get<CourseListItem[]>(path))
-            .then(setCourses)
-            .catch(() => setCourses([]))
-            .finally(() => setLoading(false));
-    }, [selectedCategory]);
+    const { data: courses = [], isPending } = useQuery(
+        courseListOptions(api, selectedCategory === ALL_CATEGORIES ? undefined : selectedCategory),
+    );
 
     return (
         <div className="min-h-screen bg-background flex flex-col">
@@ -89,7 +81,7 @@ export function CourseListPage() {
                 </div>
 
                 {/* Loading: 카드 자리 스켈레톤 (shell index.html의 sk-learn과 같은 모양). button·h3·img는 쓰지 않는다 — 측정 스크립트가 실제 카드로 오인 */}
-                {loading ? (
+                {isPending ? (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5" aria-busy="true">
                         {[0, 1, 2].map((i) => (
                             <CourseCardSkeleton key={i} />

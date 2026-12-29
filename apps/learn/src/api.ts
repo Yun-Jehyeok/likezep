@@ -10,16 +10,6 @@ export function authToken(): string | null {
   return localStorage.getItem("auth_token");
 }
 
-export interface CourseListItem {
-  id: number;
-  category: string;
-  title: string;
-  description: string | null;
-  thumbnail: string | null;
-  lessonCount: number;
-  completedCount: number;
-}
-
 export interface LessonItem {
   id: number;
   title: string;

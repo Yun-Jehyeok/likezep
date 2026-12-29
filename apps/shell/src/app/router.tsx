@@ -8,7 +8,7 @@ import { AdminPage } from "../features/admin/AdminPage";
 import { trackRemoteLoad } from "../monitoring";
 import { LearnSkeleton } from "./Skeleton";
 import { loadLearnApp } from "./remotes";
-import { LEARN_LIST_API, prefetchApi, preloadListThumbnails } from "./prefetch";
+import { prefetchLearnList } from "./prefetch";
 
 // remote 로드를 Sentry 스팬으로 감싼다 (트랜잭션 유지 + remote 로드 시간 측정, monitoring.ts 참고)
 // learn은 로비에서 미리 받을 수 있어 같은 로더를 공유한다 (remotes.ts)
@@ -46,14 +46,13 @@ function RequireAssigned({ children }: { children: React.ReactNode }) {
  * 강의 목록(/learn)에 들어서는 순간 목록 API를 먼저 요청한다 (P3c, prefetch.ts).
  * - Suspense 밖에 둔다: React 18은 Suspense 안 형제가 대기 중이면 그 서브트리를 커밋하지 않아,
  *   안에 두면 learn remote가 다 올 때까지 효과가 실행되지 않는다
- * - useLayoutEffect: 모든 layout effect가 passive effect(useEffect)보다 먼저 실행되므로,
- *   learn이 이미 받아져 있어 CourseListPage가 같은 커밋에 마운트돼도 그 useEffect보다 먼저 등록된다
+ * - useLayoutEffect: learn이 이미 받아져 있어 CourseListPage가 같은 커밋에 마운트되면 그 조회(passive effect)보다
+ *   먼저 시작한다. 조회는 같은 키라 이 요청에 합쳐지고, 썸네일 미리 받기는 이쪽이 맡는다
  */
 function LearnDataPrefetch() {
     const { pathname } = useLocation();
     useLayoutEffect(() => {
-        // 응답이 오면 첫 화면 썸네일도 바로 받는다 (learn이 그려지기 전에)
-        if (/^\/learn\/?$/.test(pathname)) prefetchApi(LEARN_LIST_API, preloadListThumbnails);
+        if (/^\/learn\/?$/.test(pathname)) prefetchLearnList();
     }, [pathname]);
     return null;
 }

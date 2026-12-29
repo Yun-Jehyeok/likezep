@@ -1,4 +1,6 @@
 import { Routes, Route } from "react-router-dom";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "./core/api/queryClient.js";
 import { RoomPage } from "./features/room/RoomPage.js";
 import { getDisconnectMonitor } from "./core/monitoring/wsDisconnect.js";
 import "./index.css";
@@ -8,8 +10,10 @@ getDisconnectMonitor();
 
 export default function RoomApp() {
     return (
-        <Routes>
-            <Route path=":roomId" element={<RoomPage />} />
-        </Routes>
+        <QueryClientProvider client={queryClient}>
+            <Routes>
+                <Route path=":roomId" element={<RoomPage />} />
+            </Routes>
+        </QueryClientProvider>
     );
 }

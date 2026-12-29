@@ -15,8 +15,12 @@
  *    mediasoup ICE 후보(`/ms/*` 응답의 iceCandidates)를 검사해 로컬 밖 주소가 있으면 실패한다.
  * 허용 목록(ALLOWED_*)에 없는 기록이 1건이라도 있으면 테스트가 실패한다.
  * 테스트가 끝나면 호스트별 요청 수를 `[network-guard]` 한 줄로 출력한다(실행 근거).
+ *
+ * 첫 테스트 전에 개발 서버의 의존성 묶기를 끝내 둔다(viteReady → vite-ready.ts). 안 그러면 Vite 캐시가 없는
+ * 곳(CI)에서 테스트 도중 페이지가 새로 고쳐진다. 그래도 새로 고침이 오면 `[network-guard]` 줄에 "Vite 재로드"로 남는다.
  */
 import { test as base, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import { settleViteDeps } from "./vite-ready";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
@@ -68,6 +72,12 @@ function requireLocalUrl(name: string, value: string): string {
 export const BASE_URL = requireLocalUrl("BASE_URL", process.env.BASE_URL || "http://localhost:5173");
 /** API·실시간 서버 주소. 웹과 호스트(포트)가 다르다 */
 export const API_URL = requireLocalUrl("API_URL", process.env.API_URL || "http://localhost:2567");
+
+/** shell이 불러오는 remote 개발 서버 (77-query-room·learn의 단독 실행 테스트와 같은 기본값) */
+const REMOTE_URLS = [
+  requireLocalUrl("ROOM_URL", process.env.ROOM_URL || "http://localhost:5174"),
+  requireLocalUrl("LEARN_URL", process.env.LEARN_URL || "http://localhost:5175"),
+];
 
 // seed.ts(apps/server/src/db/seed.ts)에서 고정 ID로 생성한 공용 룸
 export const ROOMS = {
@@ -142,6 +152,8 @@ interface NetworkLog {
   allowed: string[];
   /** 로컬 밖 요청·로컬 밖 ICE 주소. 1건이라도 있으면 실패 */
   violations: string[];
+  /** Vite 개발 서버가 페이지를 새로 고치라고 보낸 신호 수. 실패로 치지 않고 원인 확인용으로 출력한다 */
+  viteReloads: number;
 }
 
 function countHost(log: NetworkLog, host: string) {
@@ -176,6 +188,9 @@ async function guardContext(context: BrowserContext, log: NetworkLog) {
       const u = new URL(ws.url());
       if (isLocalHost(u.hostname)) {
         countHost(log, `${u.host} (ws)`);
+        ws.on("framereceived", ({ payload }) => {
+          if (typeof payload === "string" && payload.includes('"type":"full-reload"')) log.viteReloads++;
+        });
         return;
       }
       // 2) DNS 차단으로 이름은 풀리지 않지만, IP 주소로 여는 경우까지 기록해 실패시킨다
@@ -227,7 +242,27 @@ type Fixtures = {
   newContext: (options?: Parameters<Browser["newContext"]>[0]) => Promise<BrowserContext>;
 };
 
-export const test = base.extend<Fixtures>({
+export const test = base.extend<Fixtures, { viteReady: void }>({
+  viteReady: [
+    // eslint-disable-next-line no-empty-pattern
+    async ({}, use) => {
+      const start = Date.now();
+      const settle = async (url: string, required: boolean) => {
+        try {
+          return `${url} ${await settleViteDeps(url)}바퀴`;
+        } catch (err) {
+          // 꺼진 remote는 그것을 쓰는 테스트가 실패로 알린다. remote가 필요 없는 spec만 돌리는 실행은 막지 않는다
+          const refused = (err as { cause?: { code?: string } }).cause?.code === "ECONNREFUSED";
+          if (refused && !required) return `${url} 꺼져 있음(건너뜀)`;
+          throw new Error(`개발 서버 준비 실패 (${url}): ${String(err)}${refused ? "\n→ `pnpm dev`가 떠 있는지 확인" : ""}`);
+        }
+      };
+      const done = await Promise.all([settle(BASE_URL, true), ...REMOTE_URLS.map((url) => settle(url, false))]);
+      console.log(`[vite-ready] ${((Date.now() - start) / 1000).toFixed(1)}초 | ${done.join(", ")}`);
+      await use();
+    },
+    { scope: "worker", auto: true, timeout: 300_000 },
+  ],
   // 2) DNS 차단: 설정(playwright.config.ts)의 launchOptions에 host-resolver-rules를 더해 띄운다.
   // launch()는 설정의 기본 옵션(trace·video 경로 등)과 합쳐진다.
   browser: [
@@ -243,13 +278,13 @@ export const test = base.extend<Fixtures>({
   networkLog: [
     // eslint-disable-next-line no-empty-pattern
     async ({}, use, testInfo) => {
-      const log: NetworkLog = { hosts: new Map(), allowed: [], violations: [] };
+      const log: NetworkLog = { hosts: new Map(), allowed: [], violations: [], viteReloads: 0 };
       await use(log);
       // context·newContext가 먼저 정리된 뒤 실행된다(이 fixture에 의존하므로)
       const summary = [...log.hosts.entries()].map(([h, n]) => `${h}=${n}`).join(", ");
       console.log(
         `[network-guard] ${testInfo.title}: 로컬 밖 요청 ${log.violations.length}건` +
-          ` (허용 목록 차단 ${log.allowed.length}건) | ${summary}`,
+          ` (허용 목록 차단 ${log.allowed.length}건)${log.viteReloads ? ` | Vite 재로드 ${log.viteReloads}회` : ""} | ${summary}`,
       );
       await testInfo.attach("network-hosts.json", {
         body: JSON.stringify(

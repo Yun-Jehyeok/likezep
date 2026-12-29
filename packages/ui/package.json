@@ -5,6 +5,17 @@
     "type": "module",
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "default": "./dist/index.js"
+        },
+        "./query": {
+            "types": "./dist/query/index.d.ts",
+            "default": "./dist/query/index.js"
+        },
+        "./package.json": "./package.json"
+    },
     "scripts": {
         "build": "tsc",
         "typecheck": "tsc --noEmit"
@@ -13,6 +24,7 @@
         "typescript": "*"
     },
     "dependencies": {
+        "@tanstack/react-query": "^5.108.9",
         "zustand": "^5.0.0"
     }
 }
